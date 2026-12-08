@@ -13,6 +13,7 @@ from api.auth import RequireRead, RequireSimulate
 from api.rate_limit import enforce_rate_limit, get_read_limit, get_simulate_limit
 from api.schemas import CascadeJobResponse, CascadeSimulationRequest
 from risk_engine.adapters.base import Position
+from risk_engine.config import get_active_mode
 from risk_engine.db import OracleFeedModel, PositionModel, SimulationJobModel
 from risk_engine.models.cascade import CASCADE_PRESETS, DexPoolConfig, run_cascade_simulation
 
@@ -30,12 +31,15 @@ async def _execute_cascade_job(
     now = datetime.now(UTC)
 
     try:
+        mode = get_active_mode()
         async with session_factory() as session:
-            q = select(PositionModel)
+            q = select(PositionModel).where(PositionModel.data_source == mode)
             if req.protocol_id:
                 q = q.where(PositionModel.protocol_id == req.protocol_id)
             pos_rows = (await session.execute(q)).scalars().all()
-            oracle_rows = (await session.execute(select(OracleFeedModel))).scalars().all()
+            oracle_rows = (
+                await session.execute(select(OracleFeedModel).where(OracleFeedModel.data_source == mode))
+            ).scalars().all()
 
         positions = [
             Position(

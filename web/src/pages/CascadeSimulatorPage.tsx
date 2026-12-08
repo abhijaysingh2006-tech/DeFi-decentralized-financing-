@@ -1,5 +1,5 @@
 import { Download, Play } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { HelpCard } from "../components/HelpCard";
@@ -94,6 +94,11 @@ export function CascadeSimulatorPage() {
       setRunning(false);
     }
   };
+
+  useEffect(() => {
+    void runSimulation("A");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const downloadReport = () => {
     if (!resultA) return;
@@ -203,8 +208,8 @@ export function CascadeSimulatorPage() {
                 <div className="text-lg font-bold">{resultA.total_liquidated_positions}</div>
               </div>
             </div>
-            <div className="mt-4 h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="mt-4 w-full" style={{ height: 260 }}>
+              <ResponsiveContainer width="100%" height={260}>
                 <BarChart data={resultA.rounds}>
                   <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                   <XAxis dataKey="round_num" label={{ value: "Cascade Round", position: "insideBottom", offset: -4 }} fontSize={11} />
@@ -216,6 +221,11 @@ export function CascadeSimulatorPage() {
                 </BarChart>
               </ResponsiveContainer>
             </div>
+            {resultA.total_liquidated_positions === 0 && (
+              <p className="mt-2 text-xs text-slate-500">
+                0 positions liquidated at this shock level. Try a deeper crash preset (e.g. -50%) or switch to Demo Mode in Settings to stress-test 2,000 positions.
+              </p>
+            )}
           </HelpCard>
 
           {resultB ? (
@@ -234,6 +244,19 @@ export function CascadeSimulatorPage() {
                   <div className="text-xs text-slate-500">Positions</div>
                   <div className="text-lg font-bold">{resultB.total_liquidated_positions}</div>
                 </div>
+              </div>
+              <div className="mt-4 w-full" style={{ height: 260 }}>
+                <ResponsiveContainer width="100%" height={260}>
+                  <BarChart data={resultB.rounds}>
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                    <XAxis dataKey="round_num" fontSize={11} />
+                    <YAxis tickFormatter={(v) => formatUsd(Number(v))} fontSize={11} />
+                    <Tooltip formatter={(v) => formatUsd(Number(v))} />
+                    <Legend />
+                    <Bar dataKey="liquidated_debt_usd" name="Liquidated Debt ($)" fill="#4f46e5" />
+                    <Bar dataKey="bad_debt_usd" name="Bad Debt ($)" fill="#e11d48" />
+                  </BarChart>
+                </ResponsiveContainer>
               </div>
             </HelpCard>
           ) : (
