@@ -175,6 +175,7 @@ async def get_position_detail(
     now = datetime.now(UTC)
     session_factory = request.app.state.session_factory
 
+    mode = get_active_mode()
     async with session_factory() as session:
         pos = (
             await session.execute(
@@ -182,6 +183,7 @@ async def get_position_detail(
                     PositionModel.chain_id == chain,
                     PositionModel.protocol_id == protocol,
                     PositionModel.wallet_address == wallet,
+                    PositionModel.data_source == mode,
                 )
             )
         ).scalars().first()

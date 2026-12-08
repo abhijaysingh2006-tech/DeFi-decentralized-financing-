@@ -106,7 +106,12 @@ async def start_cascade_simulation(
     now = datetime.now(UTC)
     shocks = CASCADE_PRESETS.get(req.preset, req.shocks_pct) if req.preset else req.shocks_pct
     raw_key = json.dumps(
-        {"shocks": shocks, "protocol": req.protocol_id, "depth": req.dex_depth_multiplier},
+        {
+            "mode": get_active_mode(),
+            "shocks": shocks,
+            "protocol": req.protocol_id,
+            "depth": req.dex_depth_multiplier,
+        },
         sort_keys=True,
     )
     cache_key = "cascade:sim:" + hashlib.sha256(raw_key.encode()).hexdigest()[:16]

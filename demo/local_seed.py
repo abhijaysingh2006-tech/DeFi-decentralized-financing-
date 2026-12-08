@@ -40,8 +40,12 @@ ASSETS = ["ETH", "wstETH", "WBTC", "CRV"]
 
 async def recompute_protocol_metrics_local(session: Any) -> None:
     now = datetime.now(UTC)
-    pos_rows = (await session.execute(select(PositionModel))).scalars().all()
-    oracle_rows = (await session.execute(select(OracleFeedModel))).scalars().all()
+    pos_rows = (
+        await session.execute(select(PositionModel).where(PositionModel.data_source == "demo"))
+    ).scalars().all()
+    oracle_rows = (
+        await session.execute(select(OracleFeedModel).where(OracleFeedModel.data_source == "demo"))
+    ).scalars().all()
     max_oracle = max((o.severity for o in oracle_rows), default=8.0)
 
     grouped: dict[tuple[int, str, str], list[Position]] = {}
@@ -82,6 +86,7 @@ async def recompute_protocol_metrics_local(session: Any) -> None:
                     ProtocolMetricModel.chain_id == chain_id,
                     ProtocolMetricModel.protocol_id == proto_id,
                     ProtocolMetricModel.market_id == market_id,
+                    ProtocolMetricModel.data_source == "demo",
                 )
             )
         ).scalars().first()

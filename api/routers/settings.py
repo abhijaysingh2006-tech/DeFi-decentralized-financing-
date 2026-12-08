@@ -68,7 +68,10 @@ async def trigger_demo_crash(
         async with request.app.state.session_factory() as session:
             rows = (
                 await session.execute(
-                    select(PositionModel).order_by(PositionModel.health_factor.asc()).limit(150)
+                    select(PositionModel)
+                    .where(PositionModel.data_source == "demo")
+                    .order_by(PositionModel.health_factor.asc())
+                    .limit(150)
                 )
             ).scalars().all()
             for idx, r in enumerate(rows):
@@ -89,11 +92,14 @@ async def trigger_demo_crash(
                             message=f"Crash Alert ({step.label}): {r.wallet_address[:10]}... on {r.protocol_id} HF={r.health_factor:.3f}",
                             metric_value=r.health_factor,
                             threshold=1.05,
+                            data_source="demo",
                             created_at=now,
                             updated_at=now,
                         )
                     )
-            oracles = (await session.execute(select(OracleFeedModel))).scalars().all()
+            oracles = (
+                await session.execute(select(OracleFeedModel).where(OracleFeedModel.data_source == "demo"))
+            ).scalars().all()
             for o in oracles:
                 mult = step.price_multipliers.get(o.symbol, 1.0)
                 o.spot_price = round(o.spot_price * mult, 4)
