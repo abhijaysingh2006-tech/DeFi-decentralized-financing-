@@ -1,0 +1,69 @@
+"""Structured JSON logging configuration with automatic RPC URL / secret redaction."""
+
+import logging
+import re
+import sys
+from typing import Any
+
+from pythonjsonlogger.json import JsonFormatter
+
+_RPC_KEY_RE = re.compile(
+    r"(https?://[^\s\"']+/v2/)([A-Za-z0-9_\-]{6,})|(wss?://[^\s\"']+/v2/)([A-Za-z0-9_\-]{6,})|([?&](?:api_?key|apikey|token|key)=)([^&\s\"']+)",
+    re.IGNORECASE,
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Mask API keys in RPC URLs and query strings (e.g. https://.../v2/***)."""
+
+    def _repl(m: re.Match[str]) -> str:
+        if m.group(1):
+            return f"{m.group(1)}***"
+        if m.group(3):
+            return f"{m.group(3)}***"
+        return f"{m.group(5)}***"
+
+    return _RPC_KEY_RE.sub(_repl, text)
+
+
+class RedactingFilter(logging.Filter):
+    """Logging filter that redacts RPC keys from log messages and args."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = redact_secrets(record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    redact_secrets(a) if isinstance(a, str) else a for a in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: redact_secrets(v) if isinstance(v, str) else v
+                    for k, v in record.args.items()
+                }
+        return True
+
+
+def setup_logging(service_name: str, level: str = "INFO") -> logging.Logger:
+    """Configure root logger to emit structured JSON logs with secret redaction."""
+    logger = logging.getLogger()
+    logger.setLevel(getattr(logging, level.upper(), logging.INFO))
+
+    handler = logging.StreamHandler(sys.stdout)
+    formatter = JsonFormatter(
+        fmt="%(asctime)s %(levelname)s %(name)s %(message)s",
+        rename_fields={"asctime": "timestamp", "levelname": "level"},
+    )
+    handler.setFormatter(formatter)
+    handler.addFilter(RedactingFilter())
+
+    logger.handlers.clear()
+    logger.addHandler(handler)
+
+    return logging.getLogger(service_name)
+
+
+def log_extra(**kwargs: Any) -> dict[str, Any]:
+    """Helper for structured log extra fields."""
+    return {"extra": kwargs}

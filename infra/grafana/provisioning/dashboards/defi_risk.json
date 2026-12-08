@@ -1,0 +1,63 @@
+{
+  "title": "DeFi Protocol Risk Engine",
+  "uid": "defi-risk-engine",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Composite Risk Score by Protocol",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [{ "expr": "risk_composite_score", "legendFormat": "{{protocol_id}}" }]
+    },
+    {
+      "id": 2,
+      "title": "Hot-Path Latency (p95)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(risk_hot_path_latency_seconds_bucket[1m])) by (le))",
+          "legendFormat": "p95 latency (s)"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Tracked Positions",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 8 },
+      "targets": [{ "expr": "sum(risk_tracked_positions)", "legendFormat": "Positions" }]
+    },
+    {
+      "id": 4,
+      "title": "Alerts Emitted",
+      "type": "timeseries",
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 8 },
+      "targets": [{ "expr": "rate(risk_alerts_emitted_total[5m])", "legendFormat": "{{severity}} ({{status}})" }]
+    },
+    {
+      "id": 5,
+      "title": "Risk Copilot Requests & Fallbacks",
+      "type": "timeseries",
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 14 },
+      "targets": [
+        { "expr": "rate(agent_requests_total[5m])", "legendFormat": "requests ({{provider}})" },
+        { "expr": "rate(agent_fallbacks_total[5m])", "legendFormat": "fallbacks ({{from_provider}})" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Live Mode RPC Lag, 429s & Bootstrap Progress",
+      "type": "timeseries",
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 20 },
+      "targets": [
+        { "expr": "risk_rpc_block_lag", "legendFormat": "block lag" },
+        { "expr": "rate(risk_rpc_429_total[5m])", "legendFormat": "429s/sec" },
+        { "expr": "risk_bootstrap_progress_pct", "legendFormat": "bootstrap %" }
+      ]
+    }
+  ]
+}

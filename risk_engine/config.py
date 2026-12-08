@@ -1,0 +1,160 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Global settings for the DeFi Protocol Risk Engine."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # Data mode
+    data_mode: Literal["demo", "live"] = "demo"
+
+    # Live RPC URLs
+    rpc_url_http: str = ""
+    rpc_url_ws: str = ""
+    rpc_url_http_fallback: str = ""
+    rpc_url_ws_fallback: str = ""
+    chain_id: int = 1
+    start_block: int | None = None
+    start_block_offset: int = 100
+    finality_depth: int = 12
+    rpc_max_requests_per_sec: float = 10.0
+    getlogs_max_block_range: int = 10
+    bootstrap_lookback_days: int = 7
+    rpc_url_ethereum: str = ""
+    rpc_url_arbitrum: str = ""
+    rpc_url_base: str = ""
+    ponder_start_block_ethereum: int = 19000000
+
+    @field_validator("start_block", mode="before")
+    @classmethod
+    def _empty_to_none(cls, v: object) -> object:
+        return None if v == "" else v
+
+    @property
+    def effective_rpc_http(self) -> str:
+        return self.rpc_url_http or self.rpc_url_ethereum
+
+    # Database
+    database_url: str = (
+        "postgresql+asyncpg://risk_user:risk_password_dev_only@localhost:5432/defi_risk"
+    )
+    database_url_sync: str = (
+        "postgresql+psycopg://risk_user:risk_password_dev_only@localhost:5432/defi_risk"
+    )
+    ponder_schema: str = "ponder"
+
+    # Redis
+    redis_url: str = "redis://localhost:6379/0"
+
+    # Health Factor tiers
+    hf_tier_safe: float = 1.5
+    hf_tier_watch: float = 1.2
+    hf_tier_danger: float = 1.05
+
+    # Composite score weights
+    weight_oracle: float = 25.0
+    weight_liquidity: float = 20.0
+    weight_concentration: float = 15.0
+    weight_cascade: float = 25.0
+    weight_near_liquidation: float = 15.0
+
+    # Write volume control & TimescaleDB
+    trajectory_hf_epsilon: float = 0.01
+    trajectory_max_interval_seconds: int = 300
+    timescale_retention_days: int = 90
+    timescale_compression_days: int = 7
+
+    # Latency & Reorg
+    warm_interval_seconds: int = 20
+    cold_interval_seconds: int = 300
+    reorg_finality_depth: int = 12
+
+    # API & Security
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+    cors_origins: str = "http://localhost:5173,http://localhost:3000,http://localhost:8080"
+    api_keys: str = "dev-admin-key:read,simulate,admin,agent;dev-read-key:read"
+    rate_limit_read_per_min: int = 120
+    rate_limit_simulate_per_min: int = 10
+
+    # Risk Copilot Agent
+    llm_provider: str = "offline"
+    llm_model: str = "gemini-2.0-flash"
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    agent_api_base_url: str = "http://localhost:8000"
+    agent_retention_days: int = 30
+    agent_rate_limit_per_min: int = 20
+    agent_rate_limit_per_day: int = 200
+    agent_max_message_len: int = 1000
+    agent_request_timeout_s: float = 20.0
+    agent_temperature: float = 0.2
+    agent_debug: bool = False
+
+    # Alerting channels
+    alert_webhook_url: str = ""
+    alert_webhook_secret: str = "dev-webhook-hmac-secret"
+    alert_discord_webhook_url: str = ""
+    alert_telegram_bot_token: str = ""
+    alert_telegram_chat_id: str = ""
+    alert_pagerduty_routing_key: str = ""
+
+    # Alert cooldowns (seconds)
+    alert_cooldown_info: int = 300
+    alert_cooldown_warning: int = 120
+    alert_cooldown_critical: int = 60
+
+    # Demo feeder
+    demo_position_count: int = 20000
+    demo_tick_interval_ms: int = 1500
+    demo_seed: int = 42
+
+    # Logging
+    log_level: str = Field(default="INFO")
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def parsed_api_keys(self) -> dict[str, set[str]]:
+        result: dict[str, set[str]] = {}
+        for entry in self.api_keys.split(";"):
+            entry = entry.strip()
+            if not entry or ":" not in entry:
+                continue
+            key, scopes = entry.split(":", 1)
+            result[key.strip()] = {s.strip() for s in scopes.split(",") if s.strip()}
+        return result
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached application settings."""
+    return Settings()
+
+
+_RUNTIME_DATA_MODE: str | None = None
+
+
+def get_active_mode() -> str:
+    """Return active data mode ('demo' or 'live'), supporting runtime switching."""
+    if _RUNTIME_DATA_MODE in ("demo", "live"):
+        return _RUNTIME_DATA_MODE
+    return get_settings().data_mode
+
+
+def set_active_mode(mode: str) -> str:
+    """Set runtime active data mode ('demo' or 'live')."""
+    global _RUNTIME_DATA_MODE
+    if mode not in ("demo", "live"):
+        raise ValueError(f"Invalid mode: {mode}")
+    _RUNTIME_DATA_MODE = mode
+    return mode

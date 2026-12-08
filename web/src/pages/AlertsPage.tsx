@@ -1,0 +1,276 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { BellPlus, Check, Clock, Send } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { HelpCard } from "../components/HelpCard";
+import { PlainEnglishCard } from "../components/PlainEnglishCard";
+import { StatusBadge } from "../components/StatusBadge";
+import { apiFetch } from "../lib/api";
+import { narrateAlerts } from "../lib/narrative";
+
+interface AlertItem {
+  id: number;
+  severity: string;
+  status: string;
+  message: string;
+  metric_value: number;
+  created_at: string;
+}
+
+interface AlertRuleItem {
+  id: number;
+  name: string;
+  metric: string;
+  operator: string;
+  threshold: number;
+  clear_threshold: number;
+  severity: string;
+  channels: string[];
+  enabled: boolean;
+}
+
+export function AlertsPage() {
+  const qc = useQueryClient();
+  const [name, setName] = useState("Watch Health Factor (<1.20)");
+  const [metric, setMetric] = useState("health_factor");
+  const [operator, setOperator] = useState("lt");
+  const [threshold, setThreshold] = useState(1.2);
+  const [clearThreshold, setClearThreshold] = useState(1.3);
+  const [severity, setSeverity] = useState("warning");
+  const [channel, setChannel] = useState("in_app");
+  const [testResult, setTestResult] = useState<string | null>(null);
+
+  const alertsQ = useQuery({
+    queryKey: ["alerts"],
+    queryFn: () => apiFetch<{ alerts: AlertItem[] }>("/v1/alerts?limit=50"),
+    refetchInterval: 5000,
+  });
+
+  const rulesQ = useQuery({
+    queryKey: ["alert-rules"],
+    queryFn: () => apiFetch<{ rules: AlertRuleItem[] }>("/v1/alert-rules"),
+  });
+
+  const ackMut = useMutation({
+    mutationFn: (id: number) => apiFetch(`/v1/alerts/${id}/ack`, { method: "POST" }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["alerts"] }),
+  });
+
+  const snoozeMut = useMutation({
+    mutationFn: (id: number) =>
+      apiFetch(`/v1/alerts/${id}/snooze`, { method: "POST", body: JSON.stringify({ minutes: 30 }) }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["alerts"] }),
+  });
+
+  const createRule = async (e: FormEvent) => {
+    e.preventDefault();
+    await apiFetch("/v1/alert-rules", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        metric,
+        operator,
+        threshold,
+        clear_threshold: clearThreshold,
+        severity,
+        scope_type: metric === "health_factor" ? "wallet" : "protocol",
+        scope_value: "*",
+        channels: [channel],
+      }),
+    });
+    void qc.invalidateQueries({ queryKey: ["alert-rules"] });
+  };
+
+  const sendTest = async () => {
+    const res = await apiFetch<{ ok: boolean; channel: string }>("/v1/alert-rules/test", {
+      method: "POST",
+      body: JSON.stringify({ channel }),
+    });
+    setTestResult(res.ok ? `Test alert sent to ${res.channel}` : `Failed sending to ${res.channel}`);
+  };
+
+  const narrative = narrateAlerts(alertsQ.data?.alerts);
+
+  return (
+    <div className="space-y-6">
+      <PlainEnglishCard status={narrative.status} summary={narrative.summary} />
+
+      <div className="grid gap-6 lg:grid-cols-2">
+      {/* Rule Builder Wizard */}
+      <HelpCard
+        title="Alert Rule Builder"
+        helpText="Pick what to watch, when to trigger (and clear to prevent flapping), how loud, and where to send."
+      >
+        <form onSubmit={(e) => void createRule(e)} className="space-y-3 text-sm">
+          <div>
+            <label className="block font-medium mb-1">Rule Name</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium mb-1">1. Pick What (Metric)</label>
+              <select
+                value={metric}
+                onChange={(e) => setMetric(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+              >
+                <option value="health_factor">Health Factor</option>
+                <option value="composite_score">Composite Risk Score</option>
+                <option value="oracle_severity">Oracle Severity</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">2. Condition</label>
+              <select
+                value={operator}
+                onChange={(e) => setOperator(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+              >
+                <option value="lt">Drops Below (&lt;)</option>
+                <option value="gt">Rises Above (&gt;)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium mb-1">Trigger Threshold</label>
+              <input
+                type="number"
+                step="0.01"
+                value={threshold}
+                onChange={(e) => setThreshold(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-200 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Clear Threshold (Hysteresis)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={clearThreshold}
+                onChange={(e) => setClearThreshold(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-200 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium mb-1">3. How Loud (Severity)</label>
+              <select
+                value={severity}
+                onChange={(e) => setSeverity(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+              >
+                <option value="info">Info</option>
+                <option value="warning">Warning</option>
+                <option value="critical">Critical</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">4. Where to Send</label>
+              <select
+                value={channel}
+                onChange={(e) => setChannel(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+              >
+                <option value="in_app">In-App Alert Center</option>
+                <option value="webhook">HMAC Webhook</option>
+                <option value="discord">Discord</option>
+                <option value="telegram">Telegram</option>
+                <option value="pagerduty">PagerDuty</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
+            <strong>Live Preview:</strong> Fire a <strong>{severity}</strong> alert to <strong>{channel}</strong> when{" "}
+            <code>{metric}</code> is <code>{operator}</code> <strong>{threshold}</strong> (auto-resolve at{" "}
+            <strong>{clearThreshold}</strong>).
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700"
+            >
+              <BellPlus className="h-4 w-4" /> Create Rule
+            </button>
+            <button
+              type="button"
+              onClick={() => void sendTest()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 font-medium dark:border-slate-700"
+            >
+              <Send className="h-4 w-4" /> Send test alert
+            </button>
+          </div>
+          {testResult && <p className="text-xs text-emerald-600">{testResult}</p>}
+        </form>
+
+        <div className="mt-6">
+          <h3 className="mb-2 text-xs font-semibold uppercase text-slate-500">Active Rules ({rulesQ.data?.rules.length ?? 0})</h3>
+          <ul className="space-y-2 text-xs">
+            {(rulesQ.data?.rules ?? []).map((r) => (
+              <li key={r.id} className="flex items-center justify-between rounded border border-slate-200 p-2 dark:border-slate-800">
+                <span>
+                  <strong>{r.name}</strong> ({r.metric} {r.operator} {r.threshold})
+                </span>
+                <span className="uppercase text-slate-500">{r.severity}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </HelpCard>
+
+      {/* Alert Center Timeline */}
+      <HelpCard
+        title="Alert Center Timeline"
+        helpText="Acknowledge or snooze active alerts."
+        isLoading={alertsQ.isLoading}
+        error={alertsQ.error}
+        onRetry={() => void alertsQ.refetch()}
+        isEmpty={!alertsQ.isLoading && (alertsQ.data?.alerts.length ?? 0) === 0}
+        emptyMessage="No alerts right now, which is good news."
+      >
+        <ul className="space-y-3">
+          {(alertsQ.data?.alerts ?? []).map((a) => (
+            <li key={a.id} className="rounded-lg border border-slate-200 p-3.5 text-sm dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <StatusBadge status={a.severity === "critical" ? "Critical" : a.severity === "warning" ? "Watch" : "Safe"} />
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-xs capitalize dark:bg-slate-800">{a.status}</span>
+                </div>
+                <span className="text-xs text-slate-400">{new Date(a.created_at).toLocaleTimeString()}</span>
+              </div>
+              <p className="mt-2 text-slate-800 dark:text-slate-200">{a.message}</p>
+              {a.status === "active" && (
+                <div className="mt-2.5 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => ackMut.mutate(a.id)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-100 dark:border-slate-700"
+                  >
+                    <Check className="h-3.5 w-3.5" /> Acknowledge
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => snoozeMut.mutate(a.id)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-100 dark:border-slate-700"
+                  >
+                    <Clock className="h-3.5 w-3.5" /> Snooze 30m
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </HelpCard>
+    </div>
+    </div>
+  );
+}
