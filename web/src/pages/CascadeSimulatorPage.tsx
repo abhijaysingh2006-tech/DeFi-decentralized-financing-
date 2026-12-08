@@ -21,6 +21,7 @@ interface CascadeResultData {
     liquidated_debt_usd: number;
     bad_debt_usd: number;
     max_price_drop_pct: number;
+    asset_prices?: Record<string, number>;
   }>;
 }
 
@@ -190,6 +191,7 @@ export function CascadeSimulatorPage() {
       {resultA && (
         <div className="grid gap-6 lg:grid-cols-2" ref={chartRef}>
           <HelpCard
+            className="min-w-0"
             title="Scenario A Summary"
             action={<ShareExportBar chartRef={chartRef} filename="cascade-simulation.png" />}
           >
@@ -210,21 +212,48 @@ export function CascadeSimulatorPage() {
             </div>
             <div className="mt-4 w-full" style={{ height: 260 }}>
               <ResponsiveContainer width="100%" height={260}>
-                <BarChart data={resultA.rounds}>
-                  <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                  <XAxis dataKey="round_num" label={{ value: "Cascade Round", position: "insideBottom", offset: -4 }} fontSize={11} />
-                  <YAxis tickFormatter={(v) => formatUsd(Number(v))} fontSize={11} />
-                  <Tooltip formatter={(v) => formatUsd(Number(v))} />
-                  <Legend />
-                  <Bar dataKey="liquidated_debt_usd" name="Liquidated Debt ($)" fill="#4f46e5" />
-                  <Bar dataKey="bad_debt_usd" name="Bad Debt ($)" fill="#e11d48" />
-                </BarChart>
+                {resultA.total_liquidated_usd > 0 ? (
+                  <BarChart data={resultA.rounds}>
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                    <XAxis dataKey="round_num" label={{ value: "Cascade Round", position: "insideBottom", offset: -4 }} fontSize={11} />
+                    <YAxis tickFormatter={(v) => formatUsd(Number(v))} fontSize={11} />
+                    <Tooltip formatter={(v) => formatUsd(Number(v))} />
+                    <Legend />
+                    <Bar dataKey="liquidated_debt_usd" name="Liquidated Debt ($)" fill="#4f46e5" />
+                    <Bar dataKey="bad_debt_usd" name="Bad Debt ($)" fill="#e11d48" />
+                  </BarChart>
+                ) : (
+                  <BarChart
+                    data={Object.entries(shocks).map(([asset, pct]) => ({
+                      asset,
+                      shock_pct: Math.abs(pct),
+                    }))}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                    <XAxis dataKey="asset" fontSize={11} />
+                    <YAxis unit="%" fontSize={11} />
+                    <Tooltip formatter={(v) => `-${v}%`} />
+                    <Legend />
+                    <Bar dataKey="shock_pct" name="Applied Price Drop (%)" fill="#6366f1" />
+                  </BarChart>
+                )}
               </ResponsiveContainer>
             </div>
             {resultA.total_liquidated_positions === 0 && (
-              <p className="mt-2 text-xs text-slate-500">
-                0 positions liquidated at this shock level. Try a deeper crash preset (e.g. -50%) or switch to Demo Mode in Settings to stress-test 2,000 positions.
-              </p>
+              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                0 liquidations triggered on the current active positions at this shock level. Try a deeper crash preset or switch to{" "}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiFetch("/v1/settings/mode", { method: "POST", body: JSON.stringify({ mode: "demo" }) });
+                    void runSimulation("A");
+                  }}
+                  className="font-bold underline"
+                >
+                  Demo Mode (2,000 positions)
+                </button>{" "}
+                to see multi-round cascade waves.
+              </div>
             )}
           </HelpCard>
 
