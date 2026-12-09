@@ -122,12 +122,13 @@ export function CascadeSimulatorPage() {
   const [resultB, setResultB] = useState<CascadeResultData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const runSimulation = async (target: "A" | "B") => {
+  const runSimulation = async (target: "A" | "B", overrideShocks?: Record<string, number>) => {
+    const activeShocks = overrideShocks ?? shocks;
     setRunning(true);
     setError(null);
     try {
       const payload = {
-        shocks_pct: Object.fromEntries(Object.entries(shocks).map(([k, v]) => [k, v / 100])),
+        shocks_pct: Object.fromEntries(Object.entries(activeShocks).map(([k, v]) => [k, v / 100])),
       };
       const start = await apiFetch<{ job_id: string; status: string; result: CascadeResultData | null }>(
         "/v1/simulations/cascade",
@@ -198,9 +199,13 @@ export function CascadeSimulatorPage() {
               <button
                 key={p.id}
                 type="button"
-                onClick={() =>
-                  setShocks(Object.fromEntries(Object.entries(p.shocks).map(([k, v]) => [k, Math.round(v * 100)])))
-                }
+                onClick={() => {
+                  const next = Object.fromEntries(
+                    Object.entries(p.shocks).map(([k, v]) => [k, Math.round(v * 100)]),
+                  );
+                  setShocks(next);
+                  void runSimulation("A", next);
+                }}
                 className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ${
                   isActive
                     ? "border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-950/60 dark:text-indigo-300"

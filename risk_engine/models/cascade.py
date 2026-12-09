@@ -138,7 +138,9 @@ def run_cascade_simulation(
             if hf < 1.0:
                 liquidated_mask[idx] = True
                 rnd_liq_count += 1
-                debt_to_cover = rem_debt[idx] * pos.close_factor
+                # Aave v3 close factor escalates to 100% when HF drops below 0.95
+                effective_cf = 1.0 if hf < 0.95 else pos.close_factor
+                debt_to_cover = rem_debt[idx] * effective_cf
                 seized_needed = debt_to_cover * (1.0 + pos.liquidation_bonus)
 
                 if seized_needed > total_col:
