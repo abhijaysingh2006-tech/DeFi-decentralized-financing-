@@ -26,9 +26,20 @@
 }
 
 @layer base {
+  ::selection {
+    background-color: hsl(var(--primary) / 0.18);
+    color: hsl(var(--foreground));
+  }
+
+  html {
+    scrollbar-color: hsl(var(--muted-foreground) / 0.35) transparent;
+    scrollbar-width: thin;
+  }
+
   body {
     font-family: var(--font-sans);
     line-height: 1.5;
+    caret-color: hsl(var(--primary));
   }
 
   h1,

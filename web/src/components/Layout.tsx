@@ -172,7 +172,12 @@ export function Layout({ children }: LayoutProps) {
             className={`h-2.5 w-2.5 rounded-full ${dataMode === "live" ? "bg-emerald-500" : "bg-amber-500"}`}
           />
           <span>{toastMessage}</span>
-          <button type="button" onClick={clearToast} className="ml-2 text-xs opacity-70 hover:opacity-100">
+          <button
+            type="button"
+            onClick={clearToast}
+            aria-label="Dismiss notification"
+            className="ml-2 rounded px-1 text-xs opacity-70 hover:opacity-100"
+          >
             ×
           </button>
         </div>

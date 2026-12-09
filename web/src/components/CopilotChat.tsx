@@ -455,7 +455,7 @@ export function CopilotChat({
                     </div>
                   ) : (
                     <div className="mt-2 font-semibold">
-                      {m.proposed_action.state === "confirmed" ? "✅ Confirmed and executed." : "Cancelled."}
+                      {m.proposed_action.state === "confirmed" ? "Confirmed and executed." : "Cancelled."}
                     </div>
                   )}
                 </div>
