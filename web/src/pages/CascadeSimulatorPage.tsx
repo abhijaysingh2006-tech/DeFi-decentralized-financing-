@@ -189,26 +189,38 @@ export function CascadeSimulatorPage() {
         helpText="Adjust price drop sliders or pick a historical crash preset. The simulator models iterative liquidations selling collateral into DEX liquidity pools (slippage)."
       >
         <div className="mb-4 flex flex-wrap gap-2">
-          {PRESETS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() =>
-                setShocks(Object.fromEntries(Object.entries(p.shocks).map(([k, v]) => [k, Math.round(v * 100)])))
-              }
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-            >
-              {p.label}
-            </button>
-          ))}
+          {PRESETS.map((p) => {
+            const isActive = Object.entries(p.shocks).every(
+              ([k, v]) => shocks[k] === Math.round(v * 100),
+            );
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() =>
+                  setShocks(Object.fromEntries(Object.entries(p.shocks).map(([k, v]) => [k, Math.round(v * 100)])))
+                }
+                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ${
+                  isActive
+                    ? "border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-950/60 dark:text-indigo-300"
+                    : "border-slate-200 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                }`}
+              >
+                {p.label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {Object.entries(shocks).map(([asset, pct]) => (
-            <label key={asset} className="block rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+            <label
+              key={asset}
+              className="block rounded-lg border border-slate-200 p-3 transition-colors hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700"
+            >
               <div className="flex justify-between text-sm font-semibold">
                 <span>{asset} Shock</span>
-                <span className="text-rose-600">{pct}%</span>
+                <span className="tabular-nums text-rose-600">{pct}%</span>
               </div>
               <input
                 type="range"

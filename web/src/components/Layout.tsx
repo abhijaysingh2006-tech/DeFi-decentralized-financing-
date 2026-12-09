@@ -49,7 +49,7 @@ export function Layout({ children }: LayoutProps) {
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(() => !localStorage.getItem("defi_risk_tour_done"));
-  const [dark, setDark] = useState(false);
+  const [dark, setDark] = useState(() => localStorage.getItem("defi_risk_theme") === "dark");
   const navigate = useNavigate();
 
   const statusQ = useQuery({
@@ -75,6 +75,7 @@ export function Layout({ children }: LayoutProps) {
     setDark((d) => {
       const next = !d;
       document.documentElement.classList.toggle("dark", next);
+      localStorage.setItem("defi_risk_theme", next ? "dark" : "light");
       return next;
     });
   };
@@ -93,17 +94,25 @@ export function Layout({ children }: LayoutProps) {
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-indigo-600 focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
+      >
+        Skip to main content
+      </a>
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
+      <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
             <Link to="/" className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
-              <Activity className="h-6 w-6 text-indigo-600" />
-              <span className="text-lg">DeFi Risk Engine</span>
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm">
+                <Activity className="h-4 w-4" />
+              </span>
+              <span className="text-lg tracking-tight">DeFi Risk Engine</span>
             </Link>
             {/* Persistent Mode Badge: Demo data (amber) or Live (green) */}
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
                 dataMode === "live"
                   ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
                   : "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300"
@@ -235,7 +244,7 @@ export function Layout({ children }: LayoutProps) {
         </div>
       )}
 
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6">{children}</main>
+      <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 px-4 py-6">{children}</main>
 
       <footer className="border-t border-slate-200 bg-white py-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
         Risk analytics only. Not financial advice.

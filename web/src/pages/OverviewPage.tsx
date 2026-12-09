@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { CheckMyWallet } from "../components/CheckMyWallet";
 import { EcosystemHeatmap, type HeatmapRowData } from "../components/EcosystemHeatmap";
@@ -78,6 +78,19 @@ export function OverviewPage() {
     .sort((a, b) => b.composite_score - a.composite_score)
     .slice(0, 5);
 
+  const totalCollateral = rows.reduce((sum, r) => sum + r.total_collateral_usd, 0);
+  const totalDebt = rows.reduce((sum, r) => sum + r.total_debt_usd, 0);
+  const activeAlertsCount = alertsQ.data?.alerts.length ?? 0;
+
+  useEffect(() => {
+    if (!explainRow) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExplainRow(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [explainRow]);
+
   return (
     <div className="space-y-6">
       <PlainEnglishCard
@@ -113,6 +126,37 @@ export function OverviewPage() {
               </div>
             </div>
             {data && <StatusBadge status={data.overall_status} showDot />}
+          </div>
+        </div>
+
+        {/* KPI Strip */}
+        <div className="mt-5 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2 lg:grid-cols-4 dark:border-slate-800">
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/40">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Protocols Tracked</div>
+            <div className="mt-1 text-xl font-bold tabular-nums text-slate-900 dark:text-white">
+              {rows.length}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/40">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Collateral</div>
+            <div className="mt-1 text-xl font-bold tabular-nums text-slate-900 dark:text-white">
+              {data ? formatUsd(totalCollateral) : "--"}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/40">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Borrowed Debt</div>
+            <div className="mt-1 text-xl font-bold tabular-nums text-slate-900 dark:text-white">
+              {data ? formatUsd(totalDebt) : "--"}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/40">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Recent Alerts</div>
+            <div className="mt-1 flex items-center justify-between">
+              <span className="text-xl font-bold tabular-nums text-slate-900 dark:text-white">{activeAlertsCount}</span>
+              <Link to="/alerts" className="text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400">
+                Inspect
+              </Link>
+            </div>
           </div>
         </div>
       </section>
