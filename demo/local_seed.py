@@ -120,7 +120,11 @@ async def recompute_protocol_metrics_local(session: Any) -> None:
 async def seed_local_demo(session_factory: Any) -> None:
     """Seed local SQLite DB with realistic demo data if empty."""
     async with session_factory() as session:
-        count = (await session.execute(select(func.count()).select_from(PositionModel))).scalar_one()
+        count = (
+            await session.execute(
+                select(func.count()).select_from(PositionModel).where(PositionModel.data_source == "demo")
+            )
+        ).scalar_one()
         if count > 0:
             return
 

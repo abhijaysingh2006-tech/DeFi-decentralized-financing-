@@ -26,6 +26,16 @@ def redact_secrets(text: str) -> str:
     return _RPC_KEY_RE.sub(_repl, text)
 
 
+def _redact_arg(arg: Any) -> Any:
+    if isinstance(arg, str):
+        return redact_secrets(arg)
+    if isinstance(arg, (int, float, bool)) or arg is None:
+        return arg
+    s = str(arg)
+    redacted = redact_secrets(s)
+    return redacted if redacted != s else arg
+
+
 class RedactingFilter(logging.Filter):
     """Logging filter that redacts RPC keys from log messages and args."""
 
@@ -34,14 +44,9 @@ class RedactingFilter(logging.Filter):
             record.msg = redact_secrets(record.msg)
         if record.args:
             if isinstance(record.args, tuple):
-                record.args = tuple(
-                    redact_secrets(a) if isinstance(a, str) else a for a in record.args
-                )
+                record.args = tuple(_redact_arg(a) for a in record.args)
             elif isinstance(record.args, dict):
-                record.args = {
-                    k: redact_secrets(v) if isinstance(v, str) else v
-                    for k, v in record.args.items()
-                }
+                record.args = {k: _redact_arg(v) for k, v in record.args.items()}
         return True
 
 

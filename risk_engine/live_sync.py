@@ -129,32 +129,52 @@ async def sync_once() -> None:
                 )
             )
 
-        # 2. Discover recent Aave v3 borrowers via eth_getLogs (10-block free-tier window)
-        discovered_wallets = set(w.lower() for w in SEED_MAINNET_WALLETS)
-        from_blk = max(1, latest_block - max(1, settings.getlogs_max_block_range - 1))
-        try:
-            logs = await _rpc(
-                client,
-                url,
-                "eth_getLogs",
-                [
-                    {
-                        "address": [AAVE_V3_POOL, COMPOUND_V3_COMET_USDC, MORPHO_BLUE],
-                        "fromBlock": hex(from_blk),
-                        "toBlock": hex(latest_block),
-                    }
-                ],
-            )
-            for lg in logs or []:
-                topics = lg.get("topics") or []
-                if len(topics) >= 3 and len(topics[2]) == 66:
-                    discovered_wallets.add(("0x" + topics[2][26:]).lower())
-        except Exception as exc:
-            logger.warning("getLogs notice: %s", exc)
+        # 2. Discover recent Aave v3 borrowers via eth_getLogs (Borrow topic0 across 10-block windows)
+        aave_borrow_topic0 = "0xb3d084820fb1a9decffb176436bd02558d15fac9b0ddfed8c465bc7359d7dce0"
+        discovered_wallets: list[str] = []
+        seen_wallets: set[str] = set()
+        step = max(1, settings.getlogs_max_block_range)
+        for win_idx in range(30):
+            to_blk = latest_block - win_idx * step
+            from_blk = max(1, to_blk - step + 1)
+            if to_blk < 1:
+                break
+            try:
+                logs = await _rpc(
+                    client,
+                    url,
+                    "eth_getLogs",
+                    [
+                        {
+                            "address": AAVE_V3_POOL,
+                            "topics": [aave_borrow_topic0],
+                            "fromBlock": hex(from_blk),
+                            "toBlock": hex(to_blk),
+                        }
+                    ],
+                )
+                for lg in logs or []:
+                    topics = lg.get("topics") or []
+                    if len(topics) >= 3 and len(topics[2]) == 66:
+                        w = ("0x" + topics[2][26:]).lower()
+                        if w not in seen_wallets:
+                            seen_wallets.add(w)
+                            discovered_wallets.append(w)
+            except Exception as exc:
+                logger.warning("getLogs notice at window %s: %s", win_idx, exc)
+                break
+            if len(discovered_wallets) >= 40:
+                break
+
+        for w in SEED_MAINNET_WALLETS:
+            wl = w.lower()
+            if wl not in seen_wallets:
+                seen_wallets.add(wl)
+                discovered_wallets.append(wl)
 
         # 3. Query live Aave v3 getUserAccountData for each discovered wallet
         live_positions: list[PositionModel] = []
-        for w in list(discovered_wallets)[:25]:
+        for w in discovered_wallets[:45]:
             padded = w.replace("0x", "").rjust(64, "0")
             res_hex = str(
                 await _rpc(
