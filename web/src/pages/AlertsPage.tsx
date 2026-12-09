@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { HelpCard } from "../components/HelpCard";
 import { PlainEnglishCard } from "../components/PlainEnglishCard";
 import { StatusBadge } from "../components/StatusBadge";
+import { useDataMode } from "../hooks/useDataMode";
 import { apiFetch } from "../lib/api";
 import { narrateAlerts } from "../lib/narrative";
 
@@ -30,6 +31,7 @@ interface AlertRuleItem {
 
 export function AlertsPage() {
   const qc = useQueryClient();
+  const { dataMode } = useDataMode();
   const [name, setName] = useState("Watch Health Factor (<1.20)");
   const [metric, setMetric] = useState("health_factor");
   const [operator, setOperator] = useState("lt");
@@ -40,25 +42,25 @@ export function AlertsPage() {
   const [testResult, setTestResult] = useState<string | null>(null);
 
   const alertsQ = useQuery({
-    queryKey: ["alerts"],
-    queryFn: () => apiFetch<{ alerts: AlertItem[] }>("/v1/alerts?limit=50"),
+    queryKey: ["alerts", dataMode],
+    queryFn: () => apiFetch<{ alerts: AlertItem[] }>("/v1/alerts?limit=50", { dataMode }),
     refetchInterval: 5000,
   });
 
   const rulesQ = useQuery({
-    queryKey: ["alert-rules"],
-    queryFn: () => apiFetch<{ rules: AlertRuleItem[] }>("/v1/alert-rules"),
+    queryKey: ["alert-rules", dataMode],
+    queryFn: () => apiFetch<{ rules: AlertRuleItem[] }>("/v1/alert-rules", { dataMode }),
   });
 
   const ackMut = useMutation({
-    mutationFn: (id: number) => apiFetch(`/v1/alerts/${id}/ack`, { method: "POST" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["alerts"] }),
+    mutationFn: (id: number) => apiFetch(`/v1/alerts/${id}/ack`, { method: "POST", dataMode }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["alerts", dataMode] }),
   });
 
   const snoozeMut = useMutation({
     mutationFn: (id: number) =>
-      apiFetch(`/v1/alerts/${id}/snooze`, { method: "POST", body: JSON.stringify({ minutes: 30 }) }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["alerts"] }),
+      apiFetch(`/v1/alerts/${id}/snooze`, { method: "POST", dataMode, body: JSON.stringify({ minutes: 30 }) }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["alerts", dataMode] }),
   });
 
   const createRule = async (e: FormEvent) => {

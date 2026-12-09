@@ -36,3 +36,9 @@ Update `RPC_URL_HTTP` and `RPC_URL_WS` in `.env` and restart only the `indexer` 
 ```bash
 docker compose up -d --no-deps indexer
 ```
+
+
+## Instant Live <-> Demo Presenter Toggle
+- Use the top-bar **`[ Live | Demo ]`** segmented switch (or press **`Alt+D`**) to switch views without restarting or reloading.
+- The active view is persisted in `localStorage` and `?mode=live|demo` in the URL, and sent to all API and Risk Copilot endpoints via `X-Data-Mode`.
+- Demo-only presenter actions (**Simulate market crash**, **Reset demo**, **Demo tour**) are visible only in Demo mode and never affect Live data.

@@ -6,13 +6,20 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from api.auth import RequireAdmin, RequireRead
+from api.mode import RequestMode
 from demo.local_seed import recompute_protocol_metrics_local, seed_local_demo
 from demo.scenarios import HISTORICAL_SCENARIOS
 from risk_engine.config import get_active_mode, get_settings, set_active_mode
-from risk_engine.db import AlertModel, AuditLogModel, OracleFeedModel, PositionModel
+from risk_engine.db import (
+    AlertModel,
+    AuditLogModel,
+    OracleFeedModel,
+    PositionModel,
+    ProtocolMetricModel,
+)
 from risk_engine.models.health_factor import classify_risk_tier
 
 router = APIRouter(prefix="/v1", tags=["settings"])
@@ -27,13 +34,15 @@ class ModeSwitchRequest(BaseModel):
 
 
 @router.get("/settings")
-async def get_system_settings(api_key: str = RequireRead) -> dict[str, object]:
+async def get_system_settings(mode: RequestMode, api_key: str = RequireRead) -> dict[str, object]:
     s = get_settings()
     now = datetime.now(UTC)
     return {
         "as_of": now.isoformat(),
         "data_freshness_seconds": 0.0,
-        "data_mode": get_active_mode(),
+        "data_source": mode,
+        "data_mode": mode,
+        "default_mode": get_active_mode(),
         "hf_tiers": {"safe": s.hf_tier_safe, "watch": s.hf_tier_watch, "danger": s.hf_tier_danger},
         "weights": {
             "oracle": s.weight_oracle,
@@ -180,11 +189,10 @@ async def switch_data_mode(
 
 
 @router.get("/status")
-async def get_live_status(request: Request, api_key: str = RequireRead) -> dict[str, Any]:
+async def get_live_status(request: Request, mode: RequestMode, api_key: str = RequireRead) -> dict[str, Any]:
     """Return live RPC provider, block lag, RPS, 429 count, bootstrap progress, and oracle freshness."""
     now = datetime.now(UTC)
     s = get_settings()
-    mode = get_active_mode()
     redis_client = getattr(request.app.state, "redis", None)
 
     rpc_status: dict[str, Any] = {
@@ -245,6 +253,7 @@ async def get_live_status(request: Request, api_key: str = RequireRead) -> dict[
     return {
         "as_of": now.isoformat(),
         "data_freshness_seconds": 0.0,
+        "data_source": mode,
         "data_mode": mode,
         "rpc": rpc_status,
         "latest_block": latest_block,
@@ -257,4 +266,133 @@ async def get_live_status(request: Request, api_key: str = RequireRead) -> dict[
             if mode == "live"
             else "Demo mode (synthetic dataset)"
         ),
+    }
+
+
+@router.post("/demo/reset")
+async def reset_demo_data(request: Request, api_key: str = RequireAdmin) -> dict[str, object]:
+    """Restore pre-seeded demo data without touching live rows."""
+    now = datetime.now(UTC)
+    session_factory = request.app.state.session_factory
+    async with session_factory() as session:
+        await session.execute(delete(AlertModel).where(AlertModel.data_source == "demo"))
+        await session.execute(delete(ProtocolMetricModel).where(ProtocolMetricModel.data_source == "demo"))
+        await session.execute(delete(OracleFeedModel).where(OracleFeedModel.data_source == "demo"))
+        await session.execute(delete(PositionModel).where(PositionModel.data_source == "demo"))
+        session.add(
+            AuditLogModel(
+                actor=api_key[:8],
+                action="reset_demo_data",
+                resource="demo",
+                details={},
+                created_at=now,
+            )
+        )
+        await session.commit()
+    await seed_local_demo(session_factory)
+    return {
+        "status": "reset",
+        "data_source": "demo",
+        "as_of": now.isoformat(),
+        "data_freshness_seconds": 0.0,
+    }
+
+
+@router.get("/mode/status")
+async def get_mode_status(request: Request, mode: RequestMode, api_key: str = RequireRead) -> dict[str, Any]:
+    """Return availability, freshness, block lag, and bootstrap status for both 'live' and 'demo'."""
+    now = datetime.now(UTC)
+    s = get_settings()
+    session_factory = request.app.state.session_factory
+    redis_client = getattr(request.app.state, "redis", None)
+
+    rpc_configured = bool(s.effective_rpc_http and "YOUR_ALCHEMY_KEY" not in s.effective_rpc_http)
+    latest_block = 0
+    indexed_block = 0
+    bootstrap_status = "synced"
+    bootstrap_pct = 100
+
+    if redis_client is not None:
+        try:
+            latest_block = int((await redis_client.get("live:latest_block")) or 0)
+            indexed_block = int((await redis_client.get("live:indexed_block")) or 0)
+            raw_boot = await redis_client.get("live:bootstrap_status")
+            if raw_boot:
+                boot = json.loads(raw_boot)
+                bootstrap_status = str(boot.get("status", "synced"))
+                bootstrap_pct = int(boot.get("progressPct", 100))
+        except Exception:
+            pass
+
+    async with session_factory() as session:
+        live_cnt = (
+            await session.execute(select(func.count()).select_from(PositionModel).where(PositionModel.data_source == "live"))
+        ).scalar_one()
+        live_max_ts = (
+            await session.execute(select(func.max(PositionModel.updated_at)).where(PositionModel.data_source == "live"))
+        ).scalar_one()
+        if latest_block == 0:
+            max_blk = (
+                await session.execute(
+                    select(func.max(PositionModel.last_block_number)).where(PositionModel.data_source == "live")
+                )
+            ).scalar_one()
+            latest_block = int(max_blk or 0)
+            indexed_block = latest_block
+
+        demo_cnt = (
+            await session.execute(select(func.count()).select_from(PositionModel).where(PositionModel.data_source == "demo"))
+        ).scalar_one()
+        demo_max_ts = (
+            await session.execute(select(func.max(PositionModel.updated_at)).where(PositionModel.data_source == "demo"))
+        ).scalar_one()
+
+    live_age = (
+        max(0.0, (now - (live_max_ts.replace(tzinfo=UTC) if live_max_ts.tzinfo is None else live_max_ts)).total_seconds())
+        if live_max_ts
+        else None
+    )
+    demo_age = (
+        max(0.0, (now - (demo_max_ts.replace(tzinfo=UTC) if demo_max_ts.tzinfo is None else demo_max_ts)).total_seconds())
+        if demo_max_ts
+        else None
+    )
+
+    live_available = rpc_configured and (live_cnt > 0 or bootstrap_status == "bootstrapping")
+    if not rpc_configured:
+        live_reason: str | None = "No RPC key configured"
+    elif bootstrap_status == "bootstrapping":
+        live_reason = f"Still syncing {bootstrap_pct}%"
+    elif live_cnt == 0:
+        live_reason = "No live positions synced yet"
+    else:
+        live_reason = None
+
+    return {
+        "as_of": now.isoformat(),
+        "data_freshness_seconds": 0.0,
+        "data_source": mode,
+        "default_mode": get_active_mode(),
+        "active_mode": mode,
+        "live": {
+            "available": live_available,
+            "reason": live_reason,
+            "last_updated": live_max_ts.isoformat() if live_max_ts else None,
+            "freshness_seconds": round(live_age, 1) if live_age is not None else None,
+            "stale": bool(live_age is not None and live_age > 60.0),
+            "latest_block": latest_block,
+            "indexed_block": indexed_block,
+            "block_lag": max(0, latest_block - indexed_block),
+            "bootstrap_status": bootstrap_status,
+            "bootstrap_progress_pct": bootstrap_pct,
+            "position_count": int(live_cnt),
+        },
+        "demo": {
+            "available": demo_cnt > 0,
+            "reason": None if demo_cnt > 0 else "Demo dataset not seeded yet",
+            "last_updated": demo_max_ts.isoformat() if demo_max_ts else None,
+            "freshness_seconds": round(demo_age, 1) if demo_age is not None else None,
+            "stale": False,
+            "position_count": int(demo_cnt),
+        },
     }

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 class FreshnessResponse(BaseModel):
     as_of: datetime = Field(default_factory=lambda: datetime.now(UTC))
     data_freshness_seconds: float = Field(ge=0.0, default=0.0)
+    data_source: str = "demo"
 
 
 class HeatmapCell(BaseModel):

@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import redis.asyncio as aioredis
@@ -46,6 +46,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     page_context: dict[str, Any] = Field(default_factory=dict)
     language: str = "en"
+    data_mode: Literal["demo", "live"] | None = None
 
 
 def build_agent_cache_key(
@@ -187,11 +188,15 @@ def create_agent_app() -> FastAPI:
         if not any(body.endpoint.startswith(p) for p in allowed_prefixes):
             raise HTTPException(status_code=400, detail="Unsupported action endpoint")
 
+        req_mode = (request.headers.get("X-Data-Mode") or cfg.data_mode).strip().lower()
+        if req_mode not in ("demo", "live"):
+            req_mode = cfg.data_mode
+
         async with httpx.AsyncClient(base_url=cfg.agent_api_base_url.rstrip("/"), timeout=10.0) as client:
             r = await client.request(
                 body.method.upper(),
                 body.endpoint,
-                headers={"X-API-Key": api_key},
+                headers={"X-API-Key": api_key, "X-Data-Mode": req_mode},
                 json=body.payload,
             )
             r.raise_for_status()
@@ -227,6 +232,8 @@ def create_agent_app() -> FastAPI:
 
         conv_id = body.conversation_id or str(uuid.uuid4())
         found_secret, redacted_msg = detect_and_redact_secrets(body.message)
+        raw_mode = request.headers.get("X-Data-Mode") or body.data_mode or cfg.data_mode
+        req_mode = raw_mode.strip().lower() if raw_mode.strip().lower() in ("demo", "live") else cfg.data_mode
 
         async def event_stream() -> AsyncIterator[dict[str, str]]:
             t0 = time.perf_counter()
@@ -236,35 +243,35 @@ def create_agent_app() -> FastAPI:
                     "Risk Copilot is strictly read-only and never needs private keys. Treat any exposed key or seed phrase as compromised and move funds to a new wallet."
                 )
                 yield {"event": "token", "data": json.dumps({"text": warn_text})}
-                yield {"event": "done", "data": json.dumps({"conversation_id": conv_id, "provider": "security_guard"})}
+                yield {"event": "done", "data": json.dumps({"conversation_id": conv_id, "provider": "security_guard", "data_source": req_mode})}
                 return
 
             if is_out_of_scope(redacted_msg):
                 redirect_text = (
                     "I'm **Risk Copilot**, focused on DeFi lending-protocol risk (Aave v3, Compound v3, MakerDAO/Sky, Morpho Blue), "
                     "wallet health factors, oracles, alerts, and crash simulations. Try asking: *\"Is the market safe right now?\"*\n\n"
-                    f"{format_based_on([], cfg.data_mode)}"
+                    f"{format_based_on([], req_mode)}"
                 )
                 yield {"event": "token", "data": json.dumps({"text": redirect_text})}
-                yield {"event": "done", "data": json.dumps({"conversation_id": conv_id, "provider": "offline"})}
+                yield {"event": "done", "data": json.dumps({"conversation_id": conv_id, "provider": "offline", "data_source": req_mode})}
                 return
 
-            # Check Redis cache for identical question + language + context + snapshot
+            # Check Redis cache for identical question + language + context + snapshot + mode
             redis_client = getattr(request.app.state, "redis", None)
             snapshot_ver = "static"
             if redis_client is not None:
                 with suppress(Exception):
-                    snapshot_ver = str((await redis_client.get("risk:last_warm_ts")) or int(time.time() // 20))
+                    snapshot_ver = str((await redis_client.get(f"risk:last_warm_ts:{req_mode}")) or int(time.time() // 20))
             cache_key = build_agent_cache_key(
                 redacted_msg,
                 body.language,
                 body.page_context,
                 snapshot_ver,
                 cfg.llm_provider,
-                cfg.data_mode,
+                req_mode,
             )
             if cfg.agent_debug:
-                logger.info("Copilot request conv=%s cache_key=%s", conv_id, cache_key[:28])
+                logger.info("Copilot request conv=%s mode=%s cache_key=%s", conv_id, req_mode, cache_key[:28])
 
             reply_dict: dict[str, Any] | None = None
             if redis_client is not None:
@@ -282,7 +289,7 @@ def create_agent_app() -> FastAPI:
                     redacted_msg,
                     body.page_context,
                     api_key=api_key,
-                    data_mode=cfg.data_mode,
+                    data_mode=req_mode,
                 )
 
                 # Grounding check: selectively blank only unverified numbers
@@ -297,7 +304,7 @@ def create_agent_app() -> FastAPI:
                     final_text = f"*{reply.fallback_notice}*\n\n{final_text}"
                 if is_financial_advice_question(redacted_msg):
                     final_text += "\n\n*This is risk analytics, not financial advice.*"
-                final_text += f"\n\n_{format_based_on(reply.tool_traces, cfg.data_mode)}_"
+                final_text += f"\n\n_{format_based_on(reply.tool_traces, req_mode)}_"
 
                 reply_dict = {
                     "text": final_text,

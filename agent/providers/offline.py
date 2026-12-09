@@ -128,7 +128,7 @@ class OfflineProvider(LLMProvider):
         rich_blocks: list[dict[str, Any]] = []
 
         async def call(tool: str, args: dict[str, Any]) -> dict[str, Any]:
-            res = await execute_tool(tool, args, api_key=api_key)
+            res = await execute_tool(tool, args, api_key=api_key, data_mode=data_mode)
             traces.append(
                 {
                     "tool": tool,

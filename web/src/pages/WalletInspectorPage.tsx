@@ -7,6 +7,7 @@ import { PlainEnglishCard } from "../components/PlainEnglishCard";
 import { ShareExportBar } from "../components/ShareExportBar";
 import { StatusBadge } from "../components/StatusBadge";
 import { Term } from "../components/Term";
+import { useDataMode } from "../hooks/useDataMode";
 import { apiFetch, formatUsd } from "../lib/api";
 import { narrateWallet } from "../lib/narrative";
 
@@ -27,11 +28,12 @@ interface WalletDetail {
 
 export function WalletInspectorPage() {
   const { chain = "1", protocol = "aave_v3", wallet = "" } = useParams();
+  const { dataMode, setDataMode, isLiveAvailable, t } = useDataMode();
   const chartRef = useRef<HTMLDivElement>(null);
 
   const q = useQuery({
-    queryKey: ["wallet", chain, protocol, wallet],
-    queryFn: () => apiFetch<WalletDetail>(`/v1/positions/${chain}/${protocol}/${wallet}`),
+    queryKey: ["wallet", dataMode, chain, protocol, wallet],
+    queryFn: () => apiFetch<WalletDetail>(`/v1/positions/${chain}/${protocol}/${wallet}`, { dataMode }),
     enabled: Boolean(wallet),
   });
 
@@ -39,9 +41,23 @@ export function WalletInspectorPage() {
     return <div className="h-64 animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" />;
   }
   if (q.isError || !q.data) {
+    const otherMode = dataMode === "demo" ? "live" : "demo";
+    const canSwitchOther = otherMode === "demo" || isLiveAvailable;
     return (
-      <HelpCard title="Wallet Not Found" error={q.error} onRetry={() => void q.refetch()}>
-        <p className="text-sm text-slate-500">Could not find position for {wallet} on {protocol}.</p>
+      <HelpCard title={dataMode === "demo" ? t.notFoundInDemo : t.notFoundInLive}>
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          Position for <span className="font-mono">{wallet}</span> on {protocol} was not found in{" "}
+          <strong>{dataMode}</strong> mode.
+        </p>
+        {canSwitchOther && (
+          <button
+            type="button"
+            onClick={() => setDataMode(otherMode)}
+            className="mt-3 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+          >
+            {otherMode === "demo" ? t.switchToDemo : t.switchToLive}
+          </button>
+        )}
       </HelpCard>
     );
   }

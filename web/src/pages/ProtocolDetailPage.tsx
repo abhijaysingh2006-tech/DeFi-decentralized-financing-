@@ -7,6 +7,7 @@ import { PlainEnglishCard } from "../components/PlainEnglishCard";
 import { ShareExportBar } from "../components/ShareExportBar";
 import { StatusBadge } from "../components/StatusBadge";
 import { Term } from "../components/Term";
+import { useDataMode } from "../hooks/useDataMode";
 import { useUserMode } from "../hooks/useUserMode";
 import { apiFetch, formatUsd } from "../lib/api";
 import { narrateProtocol } from "../lib/narrative";
@@ -73,17 +74,18 @@ export function ProtocolDetailPage() {
     setSearchParams(next, { replace: true });
   };
 
+  const { dataMode, setDataMode, isLiveAvailable, t } = useDataMode();
   const summaryQ = useQuery({
-    queryKey: ["protocol-summary", id],
-    queryFn: () => apiFetch<ProtocolSummary>(`/v1/protocols/${id}/summary`),
+    queryKey: ["protocol-summary", dataMode, id],
+    queryFn: () => apiFetch<ProtocolSummary>(`/v1/protocols/${id}/summary`, { dataMode }),
   });
 
   const positionsQ = useQuery({
-    queryKey: ["protocol-positions", id, tierFilter, sortBy],
+    queryKey: ["protocol-positions", dataMode, id, tierFilter, sortBy],
     queryFn: () => {
       const q = new URLSearchParams({ limit: "50", sort_by: sortBy });
       if (tierFilter) q.set("tier", tierFilter);
-      return apiFetch<PositionsResp>(`/v1/protocols/${id}/positions?${q.toString()}`);
+      return apiFetch<PositionsResp>(`/v1/protocols/${id}/positions?${q.toString()}`, { dataMode });
     },
   });
 
@@ -112,6 +114,23 @@ export function ProtocolDetailPage() {
         summary={narrative.summary}
         freshnessSeconds={s?.data_freshness_seconds}
       />
+
+      {summaryQ.isError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <span>
+            <strong>{id}</strong>: {dataMode === "demo" ? t.notFoundInDemo : t.notFoundInLive}.
+          </span>
+          {(dataMode === "live" || isLiveAvailable) && (
+            <button
+              type="button"
+              onClick={() => setDataMode(dataMode === "live" ? "demo" : "live")}
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              {dataMode === "live" ? t.switchToDemo : t.switchToLive}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">

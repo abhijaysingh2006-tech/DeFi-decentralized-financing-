@@ -3,6 +3,7 @@ import { HelpCard } from "../components/HelpCard";
 import { PlainEnglishCard } from "../components/PlainEnglishCard";
 import { StatusBadge } from "../components/StatusBadge";
 import { Term } from "../components/Term";
+import { useDataMode } from "../hooks/useDataMode";
 import { useUserMode } from "../hooks/useUserMode";
 import { apiFetch, formatUsd } from "../lib/api";
 import { narrateOracles } from "../lib/narrative";
@@ -24,10 +25,11 @@ interface OracleFeed {
 }
 
 export function OracleMonitorPage() {
+  const { dataMode } = useDataMode();
   const { isAdvanced } = useUserMode();
   const q = useQuery({
-    queryKey: ["oracles"],
-    queryFn: () => apiFetch<{ data_freshness_seconds?: number; feeds: OracleFeed[] }>("/v1/oracles/deviations"),
+    queryKey: ["oracles", dataMode],
+    queryFn: () => apiFetch<{ data_freshness_seconds?: number; feeds: OracleFeed[] }>("/v1/oracles/deviations", { dataMode }),
     refetchInterval: 5000,
   });
 

@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import desc, func, select
 
 from api.auth import RequireRead
+from api.mode import RequestMode
 from api.rate_limit import enforce_rate_limit, get_read_limit
 from api.schemas import (
     HeatmapCell,
@@ -16,7 +17,7 @@ from api.schemas import (
     TrajectoriesResponse,
     TrajectoryPoint,
 )
-from risk_engine.config import get_active_mode, get_settings
+from risk_engine.config import get_settings
 from risk_engine.db import PositionModel, PositionTrajectoryModel, ProtocolMetricModel
 
 router = APIRouter(prefix="/v1", tags=["protocols"])
@@ -42,11 +43,11 @@ def _score_to_status(score: float) -> str:
 @router.get("/protocols/heatmap", response_model=HeatmapResponse)
 async def get_protocols_heatmap(
     request: Request,
+    mode: RequestMode,
     api_key: str = RequireRead,
 ) -> HeatmapResponse:
     await enforce_rate_limit(request, api_key, get_read_limit(), "read")
     settings = get_settings()
-    mode = get_active_mode()
     now = datetime.now(UTC)
     session_factory = request.app.state.session_factory
 
@@ -133,6 +134,7 @@ async def get_protocols_heatmap(
     return HeatmapResponse(
         as_of=now,
         data_freshness_seconds=max(0.0, round(freshness, 2)),
+        data_source=mode,
         data_mode=mode,
         overall_score=overall,
         overall_status=overall_status,
@@ -146,13 +148,13 @@ async def get_protocols_heatmap(
 async def get_protocol_summary(
     protocol_id: str,
     request: Request,
+    mode: RequestMode,
     api_key: str = RequireRead,
 ) -> ProtocolSummaryResponse:
     await enforce_rate_limit(request, api_key, get_read_limit(), "read")
     now = datetime.now(UTC)
     session_factory = request.app.state.session_factory
 
-    mode = get_active_mode()
     async with session_factory() as session:
         m = (
             await session.execute(
@@ -171,6 +173,7 @@ async def get_protocol_summary(
     return ProtocolSummaryResponse(
         as_of=now,
         data_freshness_seconds=max(0.0, round(freshness, 2)),
+        data_source=mode,
         chain_id=m.chain_id,
         protocol_id=m.protocol_id,
         market_id=m.market_id,
@@ -194,6 +197,7 @@ async def get_protocol_summary(
 async def get_protocol_positions(
     protocol_id: str,
     request: Request,
+    mode: RequestMode,
     tier: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -204,7 +208,6 @@ async def get_protocol_positions(
     now = datetime.now(UTC)
     session_factory = request.app.state.session_factory
 
-    mode = get_active_mode()
     async with session_factory() as session:
         base_q = select(PositionModel).where(
             PositionModel.protocol_id == protocol_id,
@@ -252,12 +255,16 @@ async def get_protocol_positions(
 async def get_market_trajectories(
     market_id: str,
     request: Request,
+    mode: RequestMode,
     limit: int = Query(default=100, ge=1, le=500),
     api_key: str = RequireRead,
 ) -> TrajectoriesResponse:
     await enforce_rate_limit(request, api_key, get_read_limit(), "read")
     now = datetime.now(UTC)
     session_factory = request.app.state.session_factory
+
+    if mode == "live":
+        return TrajectoriesResponse(as_of=now, data_freshness_seconds=0.0, data_source=mode, market_id=market_id, points=[])
 
     async with session_factory() as session:
         rows = (

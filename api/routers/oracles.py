@@ -6,9 +6,9 @@ from fastapi import APIRouter, Request
 from sqlalchemy import select
 
 from api.auth import RequireRead
+from api.mode import RequestMode
 from api.rate_limit import enforce_rate_limit, get_read_limit
 from api.schemas import OracleDeviationsResponse
-from risk_engine.config import get_active_mode
 from risk_engine.db import OracleFeedModel
 
 router = APIRouter(prefix="/v1", tags=["oracles"])
@@ -17,11 +17,11 @@ router = APIRouter(prefix="/v1", tags=["oracles"])
 @router.get("/oracles/deviations", response_model=OracleDeviationsResponse)
 async def get_oracle_deviations(
     request: Request,
+    mode: RequestMode,
     api_key: str = RequireRead,
 ) -> OracleDeviationsResponse:
     await enforce_rate_limit(request, api_key, get_read_limit(), "read")
     now = datetime.now(UTC)
-    mode = get_active_mode()
     session_factory = request.app.state.session_factory
 
     async with session_factory() as session:
@@ -56,5 +56,6 @@ async def get_oracle_deviations(
     return OracleDeviationsResponse(
         as_of=now,
         data_freshness_seconds=max(0.0, round(freshness, 2)),
+        data_source=mode,
         feeds=feeds,
     )

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { Layout } from "./components/Layout";
+import { DataModeProvider } from "./hooks/useDataMode";
 import { UserModeProvider } from "./hooks/useUserMode";
 import { AlertsPage } from "./pages/AlertsPage";
 import { CascadeSimulatorPage } from "./pages/CascadeSimulatorPage";
@@ -25,24 +26,26 @@ const queryClient = new QueryClient({
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <UserModeProvider>
-        <BrowserRouter>
-          <Layout>
-            <Routes>
-              <Route path="/" element={<OverviewPage />} />
-              <Route path="/protocols/:id" element={<ProtocolDetailPage />} />
-              <Route path="/wallets/:chain/:protocol/:wallet" element={<WalletInspectorPage />} />
-              <Route path="/simulator" element={<CascadeSimulatorPage />} />
-              <Route path="/oracles" element={<OracleMonitorPage />} />
-              <Route path="/alerts" element={<AlertsPage />} />
-              <Route path="/learn" element={<LearnPage />} />
-              <Route path="/copilot" element={<CopilotPage />} />
-              <Route path="/status" element={<StatusPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
-            </Routes>
-          </Layout>
-        </BrowserRouter>
-      </UserModeProvider>
+      <DataModeProvider>
+        <UserModeProvider>
+          <BrowserRouter>
+            <Layout>
+              <Routes>
+                <Route path="/" element={<OverviewPage />} />
+                <Route path="/protocols/:id" element={<ProtocolDetailPage />} />
+                <Route path="/wallets/:chain/:protocol/:wallet" element={<WalletInspectorPage />} />
+                <Route path="/simulator" element={<CascadeSimulatorPage />} />
+                <Route path="/oracles" element={<OracleMonitorPage />} />
+                <Route path="/alerts" element={<AlertsPage />} />
+                <Route path="/learn" element={<LearnPage />} />
+                <Route path="/copilot" element={<CopilotPage />} />
+                <Route path="/status" element={<StatusPage />} />
+                <Route path="/settings" element={<SettingsPage />} />
+              </Routes>
+            </Layout>
+          </BrowserRouter>
+        </UserModeProvider>
+      </DataModeProvider>
     </QueryClientProvider>
   );
 }

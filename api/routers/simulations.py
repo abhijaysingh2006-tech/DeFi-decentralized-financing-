@@ -10,10 +10,10 @@ from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import select
 
 from api.auth import RequireRead, RequireSimulate
+from api.mode import DataMode, RequestMode
 from api.rate_limit import enforce_rate_limit, get_read_limit, get_simulate_limit
 from api.schemas import CascadeJobResponse, CascadeSimulationRequest
 from risk_engine.adapters.base import Position
-from risk_engine.config import get_active_mode
 from risk_engine.db import OracleFeedModel, PositionModel, SimulationJobModel
 from risk_engine.models.cascade import CASCADE_PRESETS, DexPoolConfig, run_cascade_simulation
 
@@ -24,6 +24,7 @@ async def _execute_cascade_job(
     job_id: str,
     req: CascadeSimulationRequest,
     cache_key: str,
+    mode: DataMode,
     app_state: object,
 ) -> None:
     session_factory = app_state.session_factory  # type: ignore[attr-defined]
@@ -31,7 +32,6 @@ async def _execute_cascade_job(
     now = datetime.now(UTC)
 
     try:
-        mode = get_active_mode()
         async with session_factory() as session:
             q = select(PositionModel).where(PositionModel.data_source == mode)
             if req.protocol_id:
@@ -100,6 +100,7 @@ async def _execute_cascade_job(
 async def start_cascade_simulation(
     req: CascadeSimulationRequest,
     request: Request,
+    mode: RequestMode,
     api_key: str = RequireSimulate,
 ) -> CascadeJobResponse:
     await enforce_rate_limit(request, api_key, get_simulate_limit(), "simulate")
@@ -107,14 +108,14 @@ async def start_cascade_simulation(
     shocks = CASCADE_PRESETS.get(req.preset, req.shocks_pct) if req.preset else req.shocks_pct
     raw_key = json.dumps(
         {
-            "mode": get_active_mode(),
+            "mode": mode,
             "shocks": shocks,
             "protocol": req.protocol_id,
             "depth": req.dex_depth_multiplier,
         },
         sort_keys=True,
     )
-    cache_key = "cascade:sim:" + hashlib.sha256(raw_key.encode()).hexdigest()[:16]
+    cache_key = f"cascade:sim:{mode}:" + hashlib.sha256(raw_key.encode()).hexdigest()[:16]
 
     redis_client = getattr(request.app.state, "redis", None)
     if redis_client is not None:
@@ -123,6 +124,7 @@ async def start_cascade_simulation(
             return CascadeJobResponse(
                 as_of=now,
                 data_freshness_seconds=0.0,
+                data_source=mode,
                 job_id=f"cached-{cache_key[-8:]}",
                 status="completed",
                 result=json.loads(cached),
@@ -135,16 +137,18 @@ async def start_cascade_simulation(
             SimulationJobModel(
                 id=job_id,
                 status="running",
+                data_source=mode,
                 params=req.model_dump(),
                 created_at=now,
             )
         )
         await session.commit()
 
-    asyncio.create_task(_execute_cascade_job(job_id, req, cache_key, request.app.state))
+    asyncio.create_task(_execute_cascade_job(job_id, req, cache_key, mode, request.app.state))
     return CascadeJobResponse(
         as_of=now,
         data_freshness_seconds=0.0,
+        data_source=mode,
         job_id=job_id,
         status="running",
         result=None,
@@ -155,18 +159,27 @@ async def start_cascade_simulation(
 async def get_cascade_job(
     job_id: str,
     request: Request,
+    mode: RequestMode,
     api_key: str = RequireRead,
 ) -> CascadeJobResponse:
     await enforce_rate_limit(request, api_key, get_read_limit(), "read")
     now = datetime.now(UTC)
     session_factory = request.app.state.session_factory
     async with session_factory() as session:
-        job = (await session.execute(select(SimulationJobModel).where(SimulationJobModel.id == job_id))).scalars().first()
+        job = (
+            await session.execute(
+                select(SimulationJobModel).where(
+                    SimulationJobModel.id == job_id,
+                    SimulationJobModel.data_source == mode,
+                )
+            )
+        ).scalars().first()
     if job is None:
         raise HTTPException(status_code=404, detail="Simulation job not found")
     return CascadeJobResponse(
         as_of=now,
         data_freshness_seconds=0.0,
+        data_source=mode,
         job_id=job.id,
         status=job.status,  # type: ignore[arg-type]
         result=job.result,

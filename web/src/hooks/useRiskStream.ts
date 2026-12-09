@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { getStreamUrl } from "../lib/api";
+import { getStreamUrl, type DataMode } from "../lib/api";
 
-export function useRiskStream() {
+export function useRiskStream(dataMode: DataMode) {
   const queryClient = useQueryClient();
   const [connected, setConnected] = useState(false);
   const [lastEventAt, setLastEventAt] = useState<Date>(new Date());
@@ -10,16 +10,17 @@ export function useRiskStream() {
   useEffect(() => {
     let es: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    setConnected(false);
 
     const connect = () => {
       try {
-        es = new EventSource(getStreamUrl());
+        es = new EventSource(getStreamUrl(dataMode));
         es.onopen = () => setConnected(true);
         es.addEventListener("update", () => {
           setLastEventAt(new Date());
-          void queryClient.invalidateQueries({ queryKey: ["heatmap"] });
-          void queryClient.invalidateQueries({ queryKey: ["alerts"] });
-          void queryClient.invalidateQueries({ queryKey: ["oracles"] });
+          void queryClient.invalidateQueries({ queryKey: ["heatmap", dataMode] });
+          void queryClient.invalidateQueries({ queryKey: ["alerts", dataMode] });
+          void queryClient.invalidateQueries({ queryKey: ["oracles", dataMode] });
         });
         es.addEventListener("heartbeat", () => {
           setConnected(true);
@@ -40,7 +41,7 @@ export function useRiskStream() {
       es?.close();
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [queryClient]);
+  }, [dataMode, queryClient]);
 
   return { connected, lastEventAt };
 }

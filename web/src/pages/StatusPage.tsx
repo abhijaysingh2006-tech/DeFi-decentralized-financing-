@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Activity, Cpu, Database, Radio } from "lucide-react";
 import { HelpCard } from "../components/HelpCard";
 import { StatusBadge } from "../components/StatusBadge";
+import { useDataMode } from "../hooks/useDataMode";
 import { apiFetch } from "../lib/api";
 
 interface LiveStatusResp {
@@ -34,9 +35,10 @@ interface LiveStatusResp {
 }
 
 export function StatusPage() {
+  const { dataMode } = useDataMode();
   const q = useQuery({
-    queryKey: ["live-status"],
-    queryFn: () => apiFetch<LiveStatusResp>("/v1/status"),
+    queryKey: ["live-status", dataMode],
+    queryFn: () => apiFetch<LiveStatusResp>("/v1/status", { dataMode }),
     refetchInterval: 5000,
   });
 

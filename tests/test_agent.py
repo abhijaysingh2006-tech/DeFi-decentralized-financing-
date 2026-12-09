@@ -118,7 +118,7 @@ def test_selective_number_redaction_preserves_answer() -> None:
 
 @pytest.mark.asyncio
 async def test_ten_questions_produce_ten_distinct_answers(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _fake_exec(tool_name: str, args: dict[str, object], api_key: str = "") -> dict[str, object]:
+    async def _fake_exec(tool_name: str, args: dict[str, object], api_key: str = "", **_: object) -> dict[str, object]:
         if tool_name == "lookup_glossary":
             return {"entry": {"term": args.get("term"), "short": f"Definition of {args.get('term')}"}}
         if tool_name == "get_overview_heatmap":

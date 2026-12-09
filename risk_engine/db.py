@@ -187,6 +187,7 @@ class AlertRuleModel(Base):
     scope_value: Mapped[str] = mapped_column(String(64), nullable=False, default="*")
     channels: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    data_source: Mapped[str] = mapped_column(String(16), nullable=False, default="demo")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )
@@ -248,6 +249,7 @@ class SimulationJobModel(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    data_source: Mapped[str] = mapped_column(String(16), nullable=False, default="demo")
     params: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

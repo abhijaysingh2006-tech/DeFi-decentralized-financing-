@@ -1,11 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Zap } from "lucide-react";
+import { RotateCcw, Zap } from "lucide-react";
 import { useState } from "react";
 import { HelpCard } from "../components/HelpCard";
+import { useDataMode } from "../hooks/useDataMode";
 import { apiFetch, getApiKey, setApiKey } from "../lib/api";
 
 interface SettingsResp {
   data_mode: string;
+  default_mode?: string;
   hf_tiers: Record<string, number>;
   weights: Record<string, number>;
   channels_configured: Record<string, boolean>;
@@ -13,44 +15,33 @@ interface SettingsResp {
 
 export function SettingsPage() {
   const qc = useQueryClient();
+  const { dataMode, setDataMode, modeStatus, isLiveAvailable, liveUnavailableReason } = useDataMode();
   const [keyInput, setKeyInput] = useState(getApiKey());
   const [crashMsg, setCrashMsg] = useState<string | null>(null);
-  const [modeMsg, setModeMsg] = useState<string | null>(null);
-  const [switching, setSwitching] = useState(false);
+  const [resetMsg, setResetMsg] = useState<string | null>(null);
   const [scenario, setScenario] = useState("instant_crash");
 
   const q = useQuery({
-    queryKey: ["settings"],
-    queryFn: () => apiFetch<SettingsResp>("/v1/settings"),
+    queryKey: ["settings", dataMode],
+    queryFn: () => apiFetch<SettingsResp>("/v1/settings", { dataMode }),
   });
 
   const triggerCrash = async () => {
     setCrashMsg(null);
     await apiFetch("/v1/demo/crash", {
       method: "POST",
+      dataMode: "demo",
       body: JSON.stringify({ scenario }),
     });
+    await qc.invalidateQueries();
     setCrashMsg("Market crash triggered! Watch Alerts & Heatmap update within 3 seconds.");
   };
 
-  const confirmModeReload = async (target: "demo" | "live") => {
-    if (!window.confirm(`Switch active dataset to ${target.toUpperCase()} mode?`)) {
-      return;
-    }
-    setSwitching(true);
-    setModeMsg(null);
-    try {
-      await apiFetch("/v1/settings/mode", {
-        method: "POST",
-        body: JSON.stringify({ mode: target }),
-      });
-      await qc.invalidateQueries();
-      setModeMsg(`Switched to ${target.toUpperCase()} mode.`);
-    } catch (e) {
-      setModeMsg(`Failed to switch mode: ${String(e)}`);
-    } finally {
-      setSwitching(false);
-    }
+  const resetDemo = async () => {
+    setResetMsg(null);
+    await apiFetch("/v1/demo/reset", { method: "POST", dataMode: "demo" });
+    await qc.invalidateQueries();
+    setResetMsg("Demo dataset restored to initial state.");
   };
 
   return (
@@ -71,14 +62,24 @@ export function SettingsPage() {
             <option value="nov_2022_crv">CRV Liquidity Event (Nov 2022)</option>
             <option value="aug_2024_drop">August 2024 Market Drop</option>
           </select>
-          <button
-            type="button"
-            onClick={() => void triggerCrash()}
-            className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-rose-700"
-          >
-            <Zap className="h-4 w-4" /> Simulate a market crash
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void triggerCrash()}
+              className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-rose-700"
+            >
+              <Zap className="h-4 w-4" /> Simulate a market crash
+            </button>
+            <button
+              type="button"
+              onClick={() => void resetDemo()}
+              className="inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+            >
+              <RotateCcw className="h-4 w-4" /> Reset demo data
+            </button>
+          </div>
           {crashMsg && <p className="text-sm font-medium text-emerald-600">{crashMsg}</p>}
+          {resetMsg && <p className="text-sm font-medium text-amber-600">{resetMsg}</p>}
         </div>
       </HelpCard>
 
@@ -104,18 +105,22 @@ export function SettingsPage() {
           </div>
 
           {q.data && (
-            <div className="space-y-2 rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+            <div className="space-y-3 rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  Data Mode: <strong className="uppercase">{q.data.data_mode}</strong>
-                </span>
+                <div>
+                  <div>
+                    Active View: <strong className="uppercase">{dataMode}</strong>
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    Server Default: <strong className="uppercase">{q.data.default_mode ?? "live"}</strong>
+                  </div>
+                </div>
                 <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900">
                   <button
                     type="button"
-                    disabled={switching || q.data.data_mode === "demo"}
-                    onClick={() => void confirmModeReload("demo")}
+                    onClick={() => setDataMode("demo")}
                     className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
-                      q.data.data_mode === "demo"
+                      dataMode === "demo"
                         ? "bg-amber-500 text-white"
                         : "text-slate-600 hover:bg-slate-100 dark:text-slate-300"
                     }`}
@@ -124,10 +129,11 @@ export function SettingsPage() {
                   </button>
                   <button
                     type="button"
-                    disabled={switching || q.data.data_mode === "live"}
-                    onClick={() => void confirmModeReload("live")}
-                    className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
-                      q.data.data_mode === "live"
+                    disabled={!isLiveAvailable}
+                    title={liveUnavailableReason ?? "Switch to Live"}
+                    onClick={() => setDataMode("live")}
+                    className={`rounded-md px-3 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                      dataMode === "live"
                         ? "bg-emerald-600 text-white"
                         : "text-slate-600 hover:bg-slate-100 dark:text-slate-300"
                     }`}
@@ -136,7 +142,26 @@ export function SettingsPage() {
                   </button>
                 </div>
               </div>
-              {modeMsg && <p className="text-xs font-medium text-indigo-600">{modeMsg}</p>}
+              {modeStatus && (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900">
+                    <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                      Live Mode: {modeStatus.live.available ? "Available" : "Unavailable"}
+                    </div>
+                    <div className="mt-0.5 text-slate-500">
+                      {modeStatus.live.reason ?? `Block #${modeStatus.live.latest_block?.toLocaleString() ?? 0} • ${modeStatus.live.position_count} positions`}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900">
+                    <div className="font-semibold text-amber-700 dark:text-amber-300">
+                      Demo Mode: {modeStatus.demo.available ? "Ready" : "Not seeded"}
+                    </div>
+                    <div className="mt-0.5 text-slate-500">
+                      {modeStatus.demo.position_count.toLocaleString()} synthetic positions
+                    </div>
+                  </div>
+                </div>
+              )}
               <div>
                 Composite Weights: Oracle {q.data.weights.oracle}% • Liquidity {q.data.weights.liquidity}% • Conc{" "}
                 {q.data.weights.concentration}% • Cascade {q.data.weights.cascade}% • Near-Liq{" "}

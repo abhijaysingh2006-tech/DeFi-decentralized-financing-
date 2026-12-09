@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { Link, useLocation } from "react-router-dom";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { GLOSSARY } from "../content/glossary";
+import { useDataMode } from "../hooks/useDataMode";
 import { useUserMode } from "../hooks/useUserMode";
 import { getApiKey } from "../lib/api";
 import { StatusBadge } from "./StatusBadge";
@@ -152,6 +153,7 @@ export function CopilotChat({
   compact?: boolean;
 }) {
   const location = useLocation();
+  const { dataMode } = useDataMode();
   const { isAdvanced } = useUserMode();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -159,6 +161,25 @@ export function CopilotChat({
   const [convId] = useState(() => `conv-${Date.now()}`);
   const [openWorkIds, setOpenWorkIds] = useState<Record<string, boolean>>({});
   const bottomRef = useRef<HTMLDivElement>(null);
+  const prevModeRef = useRef(dataMode);
+
+  useEffect(() => {
+    if (prevModeRef.current !== dataMode) {
+      prevModeRef.current = dataMode;
+      setMessages((prev) =>
+        prev.length > 0
+          ? [
+              ...prev,
+              {
+                id: `mode-${Date.now()}`,
+                role: "assistant",
+                content: `Now using **${dataMode === "demo" ? "Demo" : "Live"} data**. Subsequent answers will read from ${dataMode} mode.`,
+              },
+            ]
+          : prev,
+      );
+    }
+  }, [dataMode]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
@@ -185,8 +206,9 @@ export function CopilotChat({
         headers: {
           "Content-Type": "application/json",
           "X-API-Key": getApiKey(),
+          "X-Data-Mode": dataMode,
         },
-        body: JSON.stringify({ conversation_id: convId, message: trimmed, page_context: pageContext }),
+        body: JSON.stringify({ conversation_id: convId, message: trimmed, page_context: pageContext, data_mode: dataMode }),
       });
       if (!resp.ok || !resp.body) {
         throw new Error(`Agent returned ${resp.status}`);

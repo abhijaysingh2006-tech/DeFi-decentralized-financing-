@@ -8,9 +8,9 @@ from sqlalchemy import desc, select
 
 from alerter.channels import dispatch_with_retry
 from api.auth import RequireAdmin, RequireRead
+from api.mode import RequestMode
 from api.rate_limit import enforce_rate_limit, get_read_limit
 from api.schemas import AlertRuleCreate, AlertRulePatch, AlertRulesResponse, AlertsResponse
-from risk_engine.config import get_active_mode
 from risk_engine.db import AlertModel, AlertRuleModel, AuditLogModel
 
 router = APIRouter(prefix="/v1", tags=["alerts"])
@@ -25,11 +25,17 @@ class SnoozeRequest(BaseModel):
 
 
 @router.get("/alert-rules", response_model=AlertRulesResponse)
-async def list_alert_rules(request: Request, api_key: str = RequireRead) -> AlertRulesResponse:
+async def list_alert_rules(request: Request, mode: RequestMode, api_key: str = RequireRead) -> AlertRulesResponse:
     await enforce_rate_limit(request, api_key, get_read_limit(), "read")
     now = datetime.now(UTC)
     async with request.app.state.session_factory() as session:
-        rows = (await session.execute(select(AlertRuleModel).order_by(AlertRuleModel.id.asc()))).scalars().all()
+        rows = (
+            await session.execute(
+                select(AlertRuleModel)
+                .where(AlertRuleModel.data_source == mode)
+                .order_by(AlertRuleModel.id.asc())
+            )
+        ).scalars().all()
     rules = [
         {
             "id": r.id,
@@ -43,17 +49,19 @@ async def list_alert_rules(request: Request, api_key: str = RequireRead) -> Aler
             "scope_value": r.scope_value,
             "channels": r.channels,
             "enabled": r.enabled,
+            "data_source": r.data_source,
             "updated_at": r.updated_at.isoformat(),
         }
         for r in rows
     ]
-    return AlertRulesResponse(as_of=now, data_freshness_seconds=0.0, rules=rules)
+    return AlertRulesResponse(as_of=now, data_freshness_seconds=0.0, data_source=mode, rules=rules)
 
 
 @router.post("/alert-rules")
 async def create_alert_rule(
     body: AlertRuleCreate,
     request: Request,
+    mode: RequestMode,
     api_key: str = RequireAdmin,
 ) -> dict[str, object]:
     now = datetime.now(UTC)
@@ -69,6 +77,7 @@ async def create_alert_rule(
             scope_value=body.scope_value,
             channels=body.channels,
             enabled=body.enabled,
+            data_source=mode,
             created_at=now,
             updated_at=now,
         )
@@ -79,12 +88,18 @@ async def create_alert_rule(
                 actor=api_key[:8],
                 action="create_alert_rule",
                 resource=f"alert_rule:{rule.id}",
-                details=body.model_dump(),
+                details={**body.model_dump(), "data_source": mode},
                 created_at=now,
             )
         )
         await session.commit()
-    return {"id": rule.id, "status": "created", "as_of": now.isoformat(), "data_freshness_seconds": 0.0}
+    return {
+        "id": rule.id,
+        "status": "created",
+        "data_source": mode,
+        "as_of": now.isoformat(),
+        "data_freshness_seconds": 0.0,
+    }
 
 
 @router.patch("/alert-rules/{rule_id}")
@@ -147,13 +162,13 @@ async def send_test_alert(
 @router.get("/alerts", response_model=AlertsResponse)
 async def list_alerts(
     request: Request,
+    mode: RequestMode,
     status_filter: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=100, ge=1, le=500),
     api_key: str = RequireRead,
 ) -> AlertsResponse:
     await enforce_rate_limit(request, api_key, get_read_limit(), "read")
     now = datetime.now(UTC)
-    mode = get_active_mode()
     async with request.app.state.session_factory() as session:
         q = (
             select(AlertModel)
@@ -182,7 +197,7 @@ async def list_alerts(
         }
         for a in rows
     ]
-    return AlertsResponse(as_of=now, data_freshness_seconds=0.0, alerts=alerts)
+    return AlertsResponse(as_of=now, data_freshness_seconds=0.0, data_source=mode, alerts=alerts)
 
 
 @router.post("/alerts/{alert_id}/ack")

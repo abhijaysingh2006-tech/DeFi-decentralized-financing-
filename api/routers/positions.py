@@ -10,9 +10,9 @@ from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import desc, func, select
 
 from api.auth import RequireRead
+from api.mode import RequestMode
 from api.rate_limit import enforce_rate_limit, get_read_limit
 from api.schemas import FreshnessResponse, PositionDetailResponse
-from risk_engine.config import get_active_mode
 from risk_engine.db import PositionModel, PositionTrajectoryModel
 from risk_engine.models.health_factor import classify_risk_tier
 
@@ -50,11 +50,11 @@ def _validate_wallet_input(address: str, data_mode: str) -> str:
 async def get_wallet_summary(
     address: str,
     request: Request,
+    mode: RequestMode,
     api_key: str = RequireRead,
 ) -> WalletSummaryResponse:
     """Aggregate public lending positions across all protocols/chains for a wallet."""
     await enforce_rate_limit(request, api_key, get_read_limit(), "read")
-    mode = get_active_mode()
     norm_addr = _validate_wallet_input(address, mode)
     now = datetime.now(UTC)
 
@@ -147,6 +147,7 @@ async def get_wallet_summary(
     resp = WalletSummaryResponse(
         as_of=now,
         data_freshness_seconds=round(freshness, 2),
+        data_source=mode,
         address=norm_addr,
         overall_status=overall_status,
         min_health_factor=round(min_hf, 3),
@@ -169,13 +170,13 @@ async def get_position_detail(
     protocol: str,
     wallet: str,
     request: Request,
+    mode: RequestMode,
     api_key: str = RequireRead,
 ) -> PositionDetailResponse:
     await enforce_rate_limit(request, api_key, get_read_limit(), "read")
     now = datetime.now(UTC)
     session_factory = request.app.state.session_factory
 
-    mode = get_active_mode()
     async with session_factory() as session:
         pos = (
             await session.execute(
@@ -209,6 +210,7 @@ async def get_position_detail(
     return PositionDetailResponse(
         as_of=now,
         data_freshness_seconds=round(freshness, 2),
+        data_source=mode,
         chain_id=pos.chain_id,
         protocol_id=pos.protocol_id,
         market_id=pos.market_id,

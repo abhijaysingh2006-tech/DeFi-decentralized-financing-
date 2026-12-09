@@ -10,6 +10,7 @@ import { ShareExportBar } from "../components/ShareExportBar";
 import { StatTile } from "../components/StatTile";
 import { StatusBadge } from "../components/StatusBadge";
 import { Term } from "../components/Term";
+import { useDataMode } from "../hooks/useDataMode";
 import { apiFetch, formatUsd } from "../lib/api";
 import { narrateOverview } from "../lib/narrative";
 
@@ -51,23 +52,24 @@ interface SummaryExplainResp {
 }
 
 export function OverviewPage() {
+  const { dataMode } = useDataMode();
   const [explainRow, setExplainRow] = useState<HeatmapRowData | null>(null);
 
   const heatmapQ = useQuery({
-    queryKey: ["heatmap"],
-    queryFn: () => apiFetch<HeatmapApiResp>("/v1/protocols/heatmap"),
+    queryKey: ["heatmap", dataMode],
+    queryFn: () => apiFetch<HeatmapApiResp>("/v1/protocols/heatmap", { dataMode }),
     refetchInterval: 10_000,
   });
 
   const alertsQ = useQuery({
-    queryKey: ["alerts"],
-    queryFn: () => apiFetch<AlertsApiResp>("/v1/alerts?limit=5"),
+    queryKey: ["alerts", dataMode],
+    queryFn: () => apiFetch<AlertsApiResp>("/v1/alerts?limit=5", { dataMode }),
     refetchInterval: 10_000,
   });
 
   const explainQ = useQuery({
-    queryKey: ["explain", explainRow?.protocol_id],
-    queryFn: () => apiFetch<SummaryExplainResp>(`/v1/protocols/${explainRow!.protocol_id}/summary`),
+    queryKey: ["explain", dataMode, explainRow?.protocol_id],
+    queryFn: () => apiFetch<SummaryExplainResp>(`/v1/protocols/${explainRow!.protocol_id}/summary`, { dataMode }),
     enabled: Boolean(explainRow),
   });
 

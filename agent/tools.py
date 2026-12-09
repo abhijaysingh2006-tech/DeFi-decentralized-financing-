@@ -104,11 +104,12 @@ async def execute_tool(
     args: dict[str, Any],
     api_key: str,
     http_client: httpx.AsyncClient | None = None,
+    data_mode: str = "demo",
 ) -> dict[str, Any]:
     """Execute a validated read-only tool or return a proposal for write tools."""
     settings = get_settings()
     base_url = settings.agent_api_base_url.rstrip("/")
-    headers = {"X-API-Key": api_key}
+    headers = {"X-API-Key": api_key, "X-Data-Mode": data_mode}
 
     try:
         # Write-capable tools NEVER execute directly

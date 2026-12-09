@@ -8,6 +8,7 @@ import { PlainEnglishCard } from "../components/PlainEnglishCard";
 import { ShareExportBar } from "../components/ShareExportBar";
 import { StatTile } from "../components/StatTile";
 import { Term } from "../components/Term";
+import { useDataMode } from "../hooks/useDataMode";
 import { apiFetch, formatUsd } from "../lib/api";
 import { narrateSimulator } from "../lib/narrative";
 
@@ -99,6 +100,7 @@ function CascadeChart({
 
 export function CascadeSimulatorPage() {
   const queryClient = useQueryClient();
+  const { dataMode, setDataMode } = useDataMode();
   const [searchParams, setSearchParams] = useSearchParams();
   const chartRef = useRef<HTMLDivElement>(null);
   const [shocks, setShocksState] = useState<Record<string, number>>(() => ({
@@ -165,7 +167,7 @@ export function CascadeSimulatorPage() {
   useEffect(() => {
     void runSimulation("A");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [dataMode]);
 
   const downloadReport = () => {
     if (!resultA) return;
@@ -295,11 +297,7 @@ export function CascadeSimulatorPage() {
                 0 liquidations triggered on the current active positions at this shock level. Try a deeper crash preset or switch to{" "}
                 <button
                   type="button"
-                  onClick={async () => {
-                    await apiFetch("/v1/settings/mode", { method: "POST", body: JSON.stringify({ mode: "demo" }) });
-                    await queryClient.invalidateQueries();
-                    void runSimulation("A");
-                  }}
+                  onClick={() => setDataMode("demo")}
                   className="font-bold underline"
                 >
                   Demo Mode (2,000 positions)

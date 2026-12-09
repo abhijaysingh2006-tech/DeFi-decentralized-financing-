@@ -1,5 +1,6 @@
 import { Check, Download, Link2, Printer } from "lucide-react";
 import { useState, type RefObject } from "react";
+import { useDataMode } from "../hooks/useDataMode";
 
 interface ShareExportBarProps {
   chartRef?: RefObject<HTMLDivElement>;
@@ -7,11 +8,14 @@ interface ShareExportBarProps {
 }
 
 export function ShareExportBar({ chartRef, filename = "defi-risk-chart.png" }: ShareExportBarProps) {
+  const { dataMode } = useDataMode();
   const [copied, setCopied] = useState(false);
 
   const copyLink = async () => {
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      const url = new URL(window.location.href);
+      url.searchParams.set("mode", dataMode);
+      await navigator.clipboard.writeText(url.toString());
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -42,7 +46,7 @@ export function ShareExportBar({ chartRef, filename = "defi-risk-chart.png" }: S
         const pngUrl = canvas.toDataURL("image/png");
         const a = document.createElement("a");
         a.href = pngUrl;
-        a.download = filename;
+        a.download = `${dataMode}-${filename}`;
         a.click();
       }
       URL.revokeObjectURL(url);

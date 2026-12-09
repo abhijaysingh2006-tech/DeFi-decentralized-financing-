@@ -131,7 +131,7 @@ class ExternalToolRouterProvider(LLMProvider):
             tool_name = "get_overview_heatmap"
         args = match.get("args", {}) if isinstance(match.get("args"), dict) else {}
 
-        res = await execute_tool(tool_name, args, api_key=api_key)
+        res = await execute_tool(tool_name, args, api_key=api_key, data_mode=data_mode)
         trace = {
             "tool": tool_name,
             "args": args,

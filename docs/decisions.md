@@ -7,3 +7,5 @@
 5. **Zero-Config Demo Mode**: `DATA_MODE=demo` requires no RPC keys or external APIs; `demo-feeder` seeds 20k positions and replays historical stress events on demand.
 6. **Strict Mode Isolation (`data_source`)**: `positions`, `protocol_metrics`, `oracle_feeds`, and `alerts` carry a `data_source` (`demo` | `live`) column so every query filters on active `DATA_MODE` and demo/live rows never mix.
 7. **Adaptive `getLogs` Starting Range**: Default `GETLOGS_MAX_BLOCK_RANGE=10` matches Alchemy free-tier limits while automatically shrinking/growing on provider feedback.
+
+8. **Per-Request Mode View (`X-Data-Mode` / `?mode=`)**: `DATA_MODE` in `.env` sets the server default, while every API, SSE (`/v1/stream?mode=`), and Risk Copilot request resolves `live` or `demo` per request via `X-Data-Mode` header or `?mode=` query parameter. Both datasets coexist in isolated `data_source` rows so presenters can switch Live <-> Demo in <2s without restarting services or mixing data.
