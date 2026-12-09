@@ -7,6 +7,7 @@ import { EcosystemHeatmap, type HeatmapRowData } from "../components/EcosystemHe
 import { HelpCard } from "../components/HelpCard";
 import { PlainEnglishCard } from "../components/PlainEnglishCard";
 import { ShareExportBar } from "../components/ShareExportBar";
+import { StatTile } from "../components/StatTile";
 import { StatusBadge } from "../components/StatusBadge";
 import { Term } from "../components/Term";
 import { apiFetch, formatUsd } from "../lib/api";
@@ -130,34 +131,19 @@ export function OverviewPage() {
         </div>
 
         {/* KPI Strip */}
-        <div className="mt-5 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2 lg:grid-cols-4 dark:border-slate-800">
-          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/40">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Protocols Tracked</div>
-            <div className="mt-1 text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-              {rows.length}
-            </div>
-          </div>
-          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/40">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Collateral</div>
-            <div className="mt-1 text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-              {data ? formatUsd(totalCollateral) : "--"}
-            </div>
-          </div>
-          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/40">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Borrowed Debt</div>
-            <div className="mt-1 text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-              {data ? formatUsd(totalDebt) : "--"}
-            </div>
-          </div>
-          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/40">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Recent Alerts</div>
-            <div className="mt-1 flex items-center justify-between">
-              <span className="text-xl font-bold tabular-nums text-slate-900 dark:text-white">{activeAlertsCount}</span>
+        <div className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-3 border-t border-border pt-4">
+          <StatTile label="Protocols Tracked" value={rows.length} />
+          <StatTile label="Total Collateral" value={data ? formatUsd(totalCollateral) : "--"} />
+          <StatTile label="Total Borrowed Debt" value={data ? formatUsd(totalDebt) : "--"} />
+          <StatTile
+            label="Recent Alerts"
+            value={activeAlertsCount}
+            action={
               <Link to="/alerts" className="text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400">
                 Inspect
               </Link>
-            </div>
-          </div>
+            }
+          />
         </div>
       </section>
 
@@ -181,9 +167,10 @@ export function OverviewPage() {
         )}
       </HelpCard>
 
-      {/* Bottom Grid: Top 5 Things to Watch + Latest Alerts */}
-      <div className="grid gap-6 lg:grid-cols-2">
+      {/* Asymmetric Bento Grid: Top 5 Things to Watch (7 cols) + Latest Alerts (5 cols) */}
+      <div className="grid gap-6 lg:grid-cols-12">
         <HelpCard
+          className="lg:col-span-7"
           title="Top 5 Things to Watch"
           helpText="Protocols ranked highest by composite risk score right now."
           freshnessSeconds={data?.data_freshness_seconds}
@@ -223,6 +210,7 @@ export function OverviewPage() {
         </HelpCard>
 
         <HelpCard
+          className="lg:col-span-5"
           title="Latest Alerts"
           helpText="Real-time alerts triggered by Health Factor drops, oracle deviations, or composite score spikes."
           isLoading={alertsQ.isLoading}

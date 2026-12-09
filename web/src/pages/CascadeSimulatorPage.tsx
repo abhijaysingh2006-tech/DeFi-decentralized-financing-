@@ -6,6 +6,7 @@ import { Bar, BarChart, CartesianGrid, Legend, Tooltip, XAxis, YAxis } from "rec
 import { HelpCard } from "../components/HelpCard";
 import { PlainEnglishCard } from "../components/PlainEnglishCard";
 import { ShareExportBar } from "../components/ShareExportBar";
+import { StatTile } from "../components/StatTile";
 import { Term } from "../components/Term";
 import { apiFetch, formatUsd } from "../lib/api";
 import { narrateSimulator } from "../lib/narrative";
@@ -67,7 +68,7 @@ function CascadeChart({
   }));
 
   return (
-    <div ref={containerRef} className="mt-4 w-full overflow-hidden" style={{ height: 260 }}>
+    <div ref={containerRef} className="mt-4 h-[260px] w-full overflow-hidden">
       {hasLiquidations ? (
         <BarChart width={chartWidth} height={260} data={result.rounds}>
           <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
@@ -212,7 +213,7 @@ export function CascadeSimulatorPage() {
           })}
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-4">
           {Object.entries(shocks).map(([asset, pct]) => (
             <label
               key={asset}
@@ -278,19 +279,10 @@ export function CascadeSimulatorPage() {
             action={<ShareExportBar chartRef={chartRef} filename="cascade-simulation.png" />}
           >
             <p className="text-base font-medium text-slate-900 dark:text-slate-100">{resultA.summary_text}</p>
-            <div className="mt-4 grid grid-cols-3 gap-3 text-center">
-              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-                <div className="text-xs text-slate-500">Liquidated</div>
-                <div className="text-lg font-bold">{formatUsd(resultA.total_liquidated_usd)}</div>
-              </div>
-              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-                <div className="text-xs text-slate-500"><Term id="bad-debt" /></div>
-                <div className="text-lg font-bold text-rose-600">{formatUsd(resultA.total_bad_debt_usd)}</div>
-              </div>
-              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-                <div className="text-xs text-slate-500">Positions</div>
-                <div className="text-lg font-bold">{resultA.total_liquidated_positions}</div>
-              </div>
+            <div className="mt-4 grid grid-cols-3 gap-3">
+              <StatTile align="center" label="Liquidated" value={formatUsd(resultA.total_liquidated_usd)} />
+              <StatTile align="center" label={<Term id="bad-debt" />} value={formatUsd(resultA.total_bad_debt_usd)} tone="danger" />
+              <StatTile align="center" label="Positions" value={resultA.total_liquidated_positions} />
             </div>
             <CascadeChart result={resultA} shocks={shocks} />
             {resultA.total_liquidated_positions === 0 && (
@@ -315,19 +307,10 @@ export function CascadeSimulatorPage() {
           {resultB ? (
             <HelpCard className="min-w-0" title="Scenario B (Side-by-Side Comparison)">
               <p className="text-base font-medium text-slate-900 dark:text-slate-100">{resultB.summary_text}</p>
-              <div className="mt-4 grid grid-cols-3 gap-3 text-center">
-                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-                  <div className="text-xs text-slate-500">Liquidated</div>
-                  <div className="text-lg font-bold">{formatUsd(resultB.total_liquidated_usd)}</div>
-                </div>
-                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-                  <div className="text-xs text-slate-500">Bad Debt</div>
-                  <div className="text-lg font-bold text-rose-600">{formatUsd(resultB.total_bad_debt_usd)}</div>
-                </div>
-                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
-                  <div className="text-xs text-slate-500">Positions</div>
-                  <div className="text-lg font-bold">{resultB.total_liquidated_positions}</div>
-                </div>
+              <div className="mt-4 grid grid-cols-3 gap-3">
+                <StatTile align="center" label="Liquidated" value={formatUsd(resultB.total_liquidated_usd)} />
+                <StatTile align="center" label="Bad Debt" value={formatUsd(resultB.total_bad_debt_usd)} tone="danger" />
+                <StatTile align="center" label="Positions" value={resultB.total_liquidated_positions} />
               </div>
               <CascadeChart result={resultB} shocks={shocks} />
             </HelpCard>
