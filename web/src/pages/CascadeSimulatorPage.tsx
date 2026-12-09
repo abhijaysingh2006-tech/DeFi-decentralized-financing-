@@ -1,7 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Download, Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, Legend, Tooltip, XAxis, YAxis } from "recharts";
 import { HelpCard } from "../components/HelpCard";
 import { PlainEnglishCard } from "../components/PlainEnglishCard";
 import { ShareExportBar } from "../components/ShareExportBar";
@@ -35,7 +36,68 @@ const PRESETS = [
   { id: "aug_2024_drop", label: "Aug 2024 Drop", shocks: { ETH: -0.24, WBTC: -0.18, wstETH: -0.25, CRV: -0.3 } },
 ];
 
+function CascadeChart({
+  result,
+  shocks,
+}: {
+  result: CascadeResultData;
+  shocks: Record<string, number>;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [chartWidth, setChartWidth] = useState(480);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.floor(el.getBoundingClientRect().width);
+      if (w > 120) setChartWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const hasLiquidations = result.total_liquidated_usd > 0;
+  const fallbackData = Object.entries(shocks).map(([asset, pct]) => ({
+    asset,
+    shock_pct: Math.abs(pct),
+  }));
+
+  return (
+    <div ref={containerRef} className="mt-4 w-full overflow-hidden" style={{ height: 260 }}>
+      {hasLiquidations ? (
+        <BarChart width={chartWidth} height={260} data={result.rounds}>
+          <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+          <XAxis
+            dataKey="round_num"
+            label={{ value: "Cascade Round", position: "insideBottom", offset: -4 }}
+            fontSize={11}
+          />
+          <YAxis tickFormatter={(v) => formatUsd(Number(v))} fontSize={11} />
+          <Tooltip formatter={(v) => formatUsd(Number(v))} />
+          <Legend />
+          <Bar dataKey="liquidated_debt_usd" name="Liquidated Debt ($)" fill="#4f46e5" isAnimationActive={false} />
+          <Bar dataKey="bad_debt_usd" name="Bad Debt ($)" fill="#e11d48" isAnimationActive={false} />
+        </BarChart>
+      ) : (
+        <BarChart width={chartWidth} height={260} data={fallbackData}>
+          <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+          <XAxis dataKey="asset" fontSize={11} />
+          <YAxis unit="%" fontSize={11} />
+          <Tooltip formatter={(v) => `-${v}%`} />
+          <Legend />
+          <Bar dataKey="shock_pct" name="Applied Price Drop (%)" fill="#6366f1" isAnimationActive={false} />
+        </BarChart>
+      )}
+    </div>
+  );
+}
+
 export function CascadeSimulatorPage() {
+  const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const chartRef = useRef<HTMLDivElement>(null);
   const [shocks, setShocksState] = useState<Record<string, number>>(() => ({
@@ -73,7 +135,7 @@ export function CascadeSimulatorPage() {
 
       let finalRes = start.result;
       if (!finalRes && start.status !== "completed") {
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 50; i++) {
           await new Promise((r) => setTimeout(r, 400));
           const poll = await apiFetch<{ status: string; result: CascadeResultData | null }>(
             `/v1/simulations/cascade/${start.job_id}`,
@@ -88,6 +150,8 @@ export function CascadeSimulatorPage() {
       if (finalRes) {
         if (target === "A") setResultA(finalRes);
         else setResultB(finalRes);
+      } else {
+        setError("Simulation timed out before completing. Click Run Scenario A to retry.");
       }
     } catch (e) {
       setError(String(e));
@@ -188,6 +252,12 @@ export function CascadeSimulatorPage() {
         {error && <p className="mt-3 text-sm text-rose-600">{error}</p>}
       </HelpCard>
 
+      {!resultA && running && (
+        <HelpCard title="Scenario A Summary" isLoading>
+          <div />
+        </HelpCard>
+      )}
+
       {resultA && (
         <div className="grid gap-6 lg:grid-cols-2" ref={chartRef}>
           <HelpCard
@@ -210,35 +280,7 @@ export function CascadeSimulatorPage() {
                 <div className="text-lg font-bold">{resultA.total_liquidated_positions}</div>
               </div>
             </div>
-            <div className="mt-4 w-full" style={{ height: 260 }}>
-              <ResponsiveContainer width="100%" height={260}>
-                {resultA.total_liquidated_usd > 0 ? (
-                  <BarChart data={resultA.rounds}>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="round_num" label={{ value: "Cascade Round", position: "insideBottom", offset: -4 }} fontSize={11} />
-                    <YAxis tickFormatter={(v) => formatUsd(Number(v))} fontSize={11} />
-                    <Tooltip formatter={(v) => formatUsd(Number(v))} />
-                    <Legend />
-                    <Bar dataKey="liquidated_debt_usd" name="Liquidated Debt ($)" fill="#4f46e5" />
-                    <Bar dataKey="bad_debt_usd" name="Bad Debt ($)" fill="#e11d48" />
-                  </BarChart>
-                ) : (
-                  <BarChart
-                    data={Object.entries(shocks).map(([asset, pct]) => ({
-                      asset,
-                      shock_pct: Math.abs(pct),
-                    }))}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="asset" fontSize={11} />
-                    <YAxis unit="%" fontSize={11} />
-                    <Tooltip formatter={(v) => `-${v}%`} />
-                    <Legend />
-                    <Bar dataKey="shock_pct" name="Applied Price Drop (%)" fill="#6366f1" />
-                  </BarChart>
-                )}
-              </ResponsiveContainer>
-            </div>
+            <CascadeChart result={resultA} shocks={shocks} />
             {resultA.total_liquidated_positions === 0 && (
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
                 0 liquidations triggered on the current active positions at this shock level. Try a deeper crash preset or switch to{" "}
@@ -246,6 +288,7 @@ export function CascadeSimulatorPage() {
                   type="button"
                   onClick={async () => {
                     await apiFetch("/v1/settings/mode", { method: "POST", body: JSON.stringify({ mode: "demo" }) });
+                    await queryClient.invalidateQueries();
                     void runSimulation("A");
                   }}
                   className="font-bold underline"
@@ -258,7 +301,7 @@ export function CascadeSimulatorPage() {
           </HelpCard>
 
           {resultB ? (
-            <HelpCard title="Scenario B (Side-by-Side Comparison)">
+            <HelpCard className="min-w-0" title="Scenario B (Side-by-Side Comparison)">
               <p className="text-base font-medium text-slate-900 dark:text-slate-100">{resultB.summary_text}</p>
               <div className="mt-4 grid grid-cols-3 gap-3 text-center">
                 <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
@@ -274,22 +317,10 @@ export function CascadeSimulatorPage() {
                   <div className="text-lg font-bold">{resultB.total_liquidated_positions}</div>
                 </div>
               </div>
-              <div className="mt-4 w-full" style={{ height: 260 }}>
-                <ResponsiveContainer width="100%" height={260}>
-                  <BarChart data={resultB.rounds}>
-                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="round_num" fontSize={11} />
-                    <YAxis tickFormatter={(v) => formatUsd(Number(v))} fontSize={11} />
-                    <Tooltip formatter={(v) => formatUsd(Number(v))} />
-                    <Legend />
-                    <Bar dataKey="liquidated_debt_usd" name="Liquidated Debt ($)" fill="#4f46e5" />
-                    <Bar dataKey="bad_debt_usd" name="Bad Debt ($)" fill="#e11d48" />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+              <CascadeChart result={resultB} shocks={shocks} />
             </HelpCard>
           ) : (
-            <HelpCard title="Side-by-Side Comparison">
+            <HelpCard className="min-w-0" title="Side-by-Side Comparison">
               <p className="text-sm text-slate-500">
                 Adjust the sliders and click <strong>Save as Comparison (B)</strong> to compare two crash scenarios side-by-side.
               </p>
