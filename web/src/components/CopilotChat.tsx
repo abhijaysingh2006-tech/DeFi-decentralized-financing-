@@ -1,7 +1,22 @@
-import { Check, ChevronDown, ChevronRight, ExternalLink, Send, Sparkles, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ExternalLink, RotateCcw, Send, Sparkles, Square, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  Cell,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { GLOSSARY } from "../content/glossary";
 import { useDataMode } from "../hooks/useDataMode";
 import { useUserMode } from "../hooks/useUserMode";
@@ -14,19 +29,25 @@ const AGENT_BASE = import.meta.env.VITE_AGENT_BASE_URL ?? "http://localhost:8001
 interface ToolTrace {
   tool: string;
   args: Record<string, unknown>;
+  data_source?: string;
   as_of?: string;
   data_freshness_seconds?: number;
   error?: string;
 }
 
 interface RichBlock {
-  type: "status_summary" | "cascade_chart" | "table";
+  type: "status_summary" | "cascade_chart" | "table" | "chart";
+  chart_type?: "line" | "bar" | "area" | "donut";
   title: string;
+  x_label?: string;
+  y_label?: string;
+  unit?: string;
   status?: string;
   metrics?: Array<{ label: string; value: string }>;
-  data?: Array<{ round: string; liquidated: number; bad_debt: number }>;
+  data?: Array<Record<string, unknown>>;
   headers?: string[];
-  rows?: string[][];
+  columns?: string[];
+  rows?: unknown[][];
   link?: { label: string; to: string };
 }
 
@@ -45,6 +66,8 @@ interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   provider?: string;
+  engine?: string;
+  data_source?: string;
   tool_traces?: ToolTrace[];
   rich_blocks?: RichBlock[];
   proposed_action?: ProposedAction | null;
@@ -153,15 +176,33 @@ export function CopilotChat({
   compact?: boolean;
 }) {
   const location = useLocation();
-  const { dataMode } = useDataMode();
+  const { dataMode, lang } = useDataMode();
   const { isAdvanced } = useUserMode();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
+  const [statusText, setStatusText] = useState<string | null>(null);
+  const [lastQuestion, setLastQuestion] = useState<string | null>(null);
+  const [engineBadge, setEngineBadge] = useState<string>("AI mode");
   const [convId] = useState(() => `conv-${Date.now()}`);
   const [openWorkIds, setOpenWorkIds] = useState<Record<string, boolean>>({});
   const bottomRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const prevModeRef = useRef(dataMode);
+
+  useEffect(() => {
+    fetch(`${AGENT_BASE}/v1/agent/health`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { engine?: string; llm_provider?: string; preflight?: { ok?: boolean } } | null) => {
+        if (!d) return;
+        if (d.engine === "llm" && d.preflight?.ok !== false) {
+          setEngineBadge(`AI mode: ${d.llm_provider ?? "gemini"}`);
+        } else {
+          setEngineBadge("Basic mode");
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (prevModeRef.current !== dataMode) {
@@ -189,11 +230,15 @@ export function CopilotChat({
     const trimmed = text.trim();
     if (!trimmed || streaming) return;
 
-    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", content: trimmed };
+    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", content: trimmed, data_source: dataMode };
     const assistantId = `a-${Date.now()}`;
-    setMessages((prev) => [...prev, userMsg, { id: assistantId, role: "assistant", content: "" }]);
+    setLastQuestion(trimmed);
+    setStatusText(lang === "hi" ? "डेटा जांचा जा रहा है..." : "Checking risk data...");
+    setMessages((prev) => [...prev, userMsg, { id: assistantId, role: "assistant", content: "", data_source: dataMode }]);
     setInput("");
     setStreaming(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     const pathParts = location.pathname.split("/").filter(Boolean);
     const pageContext: Record<string, string> = { path: location.pathname };
@@ -203,12 +248,20 @@ export function CopilotChat({
     try {
       const resp = await fetch(`${AGENT_BASE}/v1/agent/chat`, {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
           "X-API-Key": getApiKey(),
           "X-Data-Mode": dataMode,
         },
-        body: JSON.stringify({ conversation_id: convId, message: trimmed, page_context: pageContext, data_mode: dataMode }),
+        body: JSON.stringify({
+          conversation_id: convId,
+          message: trimmed,
+          page_context: pageContext,
+          language: lang,
+          user_level: isAdvanced ? "advanced" : "beginner",
+          data_mode: dataMode,
+        }),
       });
       if (!resp.ok || !resp.body) {
         throw new Error(`Agent returned ${resp.status}`);
@@ -236,6 +289,11 @@ export function CopilotChat({
           if (!evData) continue;
           const parsed = JSON.parse(evData) as Record<string, unknown>;
 
+          if (evType === "status") {
+            setStatusText(String(parsed.text ?? ""));
+            continue;
+          }
+
           setMessages((prev) =>
             prev.map((m) => {
               if (m.id !== assistantId) return m;
@@ -248,24 +306,44 @@ export function CopilotChat({
                   proposed_action: { ...(parsed as unknown as ProposedAction), state: "pending" },
                 };
               }
-              if (evType === "done") return { ...m, provider: String(parsed.provider ?? "offline") };
+              if (evType === "done") {
+                const prov = String(parsed.provider ?? "offline");
+                const eng = String(parsed.engine ?? (prov === "offline" ? "rules" : "llm"));
+                setEngineBadge(eng === "llm" && prov !== "offline" ? `AI mode: ${prov}` : "Basic mode");
+                return {
+                  ...m,
+                  provider: prov,
+                  engine: eng,
+                  data_source: String(parsed.data_source ?? dataMode),
+                };
+              }
               return m;
             }),
           );
         }
       }
     } catch (err) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === assistantId
-            ? {
-                ...m,
-                content: `Unable to reach Risk Copilot (${String(err)}). Make sure the /agent service is running on ${AGENT_BASE}.`,
-              }
-            : m,
-        ),
-      );
+      if ((err as { name?: string })?.name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId ? { ...m, content: m.content || "Stopped by user." } : m,
+          ),
+        );
+      } else {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  content: `Unable to reach Risk Copilot (${String(err)}). Make sure the /agent service is running on ${AGENT_BASE}.`,
+                }
+              : m,
+          ),
+        );
+      }
     } finally {
+      abortRef.current = null;
+      setStatusText(null);
       setStreaming(false);
     }
   };
@@ -320,7 +398,22 @@ export function CopilotChat({
 
   return (
     <div className="flex h-full flex-col">
-      <div className={`flex-1 space-y-4 overflow-y-auto p-4 ${compact ? "max-h-[60vh]" : ""}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2 text-xs dark:border-slate-800">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+          <Sparkles className="h-3.5 w-3.5" /> {engineBadge}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
+            dataMode === "live"
+              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+              : "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+          }`}
+        >
+          {dataMode === "live" ? "Live data" : "Demo data"}
+        </span>
+      </div>
+
+      <div aria-live="polite" className={`flex-1 space-y-4 overflow-y-auto p-4 ${compact ? "max-h-[60vh]" : ""}`}>
         {messages.length === 0 && (
           <div className="space-y-4">
             <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 p-4 dark:border-indigo-900 dark:bg-indigo-950/40">
@@ -358,8 +451,9 @@ export function CopilotChat({
               {m.content ? (
                 <div className="leading-relaxed">{renderFormattedText(m.content)}</div>
               ) : (
-                <span className="inline-flex items-center gap-1 text-xs text-slate-400">
-                  <span className="h-2 w-2 animate-bounce rounded-full bg-indigo-500" /> Checking live risk data...
+                <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                  <span className="h-2 w-2 animate-bounce rounded-full bg-indigo-500" />{" "}
+                  {statusText || "Checking live risk data..."}
                 </span>
               )}
 
@@ -384,23 +478,66 @@ export function CopilotChat({
                     </div>
                   )}
                   {blk.type === "cascade_chart" && blk.data && (
-                    <div className="h-36 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
+                    <div className="h-[180px] w-full">
+                      <ResponsiveContainer width="100%" height={180}>
                         <BarChart data={blk.data}>
                           <XAxis dataKey="round" fontSize={10} />
                           <YAxis fontSize={10} />
                           <Tooltip />
-                          <Bar dataKey="liquidated" fill="#4f46e5" />
-                          <Bar dataKey="bad_debt" fill="#e11d48" />
+                          <Bar dataKey="liquidated" fill="#4f46e5" isAnimationActive={false} />
+                          <Bar dataKey="bad_debt" fill="#e11d48" isAnimationActive={false} />
                         </BarChart>
                       </ResponsiveContainer>
                     </div>
                   )}
-                  {blk.type === "table" && blk.headers && blk.rows && (
+                  {blk.type === "chart" && blk.data && (
+                    <div className="h-[180px] w-full">
+                      <ResponsiveContainer width="100%" height={180}>
+                        {blk.chart_type === "line" ? (
+                          <LineChart data={blk.data}>
+                            <XAxis dataKey="label" fontSize={10} />
+                            <YAxis unit={blk.unit ?? ""} fontSize={10} />
+                            <Tooltip />
+                            {blk.y_label?.toLowerCase().includes("health") && (
+                              <ReferenceLine y={1.0} stroke="#e11d48" strokeDasharray="3 3" />
+                            )}
+                            <Line type="monotone" dataKey="value" stroke="#4f46e5" strokeWidth={2} isAnimationActive={false} />
+                          </LineChart>
+                        ) : blk.chart_type === "area" ? (
+                          <AreaChart data={blk.data}>
+                            <XAxis dataKey="label" fontSize={10} />
+                            <YAxis unit={blk.unit ?? ""} fontSize={10} />
+                            <Tooltip />
+                            <Area type="monotone" dataKey="value" stroke="#4f46e5" fill="#4f46e5" fillOpacity={0.2} isAnimationActive={false} />
+                          </AreaChart>
+                        ) : blk.chart_type === "donut" ? (
+                          <PieChart>
+                            <Pie data={blk.data} dataKey="value" nameKey="label" innerRadius={35} outerRadius={65} isAnimationActive={false}>
+                              {blk.data.map((_, ci) => (
+                                <Cell key={ci} fill={["#4f46e5", "#10b981", "#f59e0b", "#e11d48"][ci % 4]} />
+                              ))}
+                            </Pie>
+                            <Tooltip />
+                          </PieChart>
+                        ) : (
+                          <BarChart data={blk.data}>
+                            <XAxis dataKey="label" fontSize={10} />
+                            <YAxis unit={blk.unit ?? ""} fontSize={10} />
+                            <Tooltip />
+                            {blk.y_label?.toLowerCase().includes("health") && (
+                              <ReferenceLine y={1.0} stroke="#e11d48" strokeDasharray="3 3" />
+                            )}
+                            <Bar dataKey="value" fill="#4f46e5" isAnimationActive={false} />
+                          </BarChart>
+                        )}
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                  {blk.type === "table" && (blk.headers || blk.columns) && blk.rows && (
                     <table className="w-full text-left text-[11px]">
                       <thead>
                         <tr className="border-b border-slate-200 dark:border-slate-700">
-                          {blk.headers.map((h) => (
+                          {(blk.headers ?? blk.columns ?? []).map((h) => (
                             <th key={h} className="py-1 pr-2">
                               {h}
                             </th>
@@ -412,7 +549,7 @@ export function CopilotChat({
                           <tr key={ri}>
                             {r.map((cell, ci) => (
                               <td key={ci} className="py-1 pr-2">
-                                {cell}
+                                {String(cell)}
                               </td>
                             ))}
                           </tr>
@@ -508,14 +645,38 @@ export function CopilotChat({
             aria-label="Ask Risk Copilot"
             className="flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800"
           />
-          <button
-            type="submit"
-            disabled={streaming || !input.trim()}
-            className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-            aria-label="Send message"
-          >
-            <Send className="h-4 w-4" />
-          </button>
+          {streaming ? (
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              className="inline-flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-2 text-sm font-semibold text-white hover:bg-rose-700"
+              aria-label="Stop response"
+            >
+              <Square className="h-4 w-4" />
+            </button>
+          ) : (
+            <>
+              {lastQuestion && (
+                <button
+                  type="button"
+                  onClick={() => void sendMessage(lastQuestion)}
+                  title="Retry last question"
+                  aria-label="Retry last question"
+                  className="inline-flex items-center rounded-xl border border-slate-300 px-3 py-2 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                aria-label="Send message"
+              >
+                <Send className="h-4 w-4" />
+              </button>
+            </>
+          )}
         </div>
       </form>
     </div>

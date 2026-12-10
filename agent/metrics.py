@@ -8,6 +8,12 @@ AGENT_REQUESTS_TOTAL = Counter(
     ["provider", "status"],
 )
 
+AGENT_MODE_REQUESTS_TOTAL = Counter(
+    "agent_mode_requests_total",
+    "Total chat requests by engine, provider, and data_source",
+    ["engine", "provider", "data_source", "status"],
+)
+
 AGENT_LATENCY_SECONDS = Histogram(
     "agent_latency_seconds",
     "End-to-end latency of Risk Copilot responses",

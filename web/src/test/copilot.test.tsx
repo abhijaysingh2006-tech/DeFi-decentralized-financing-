@@ -29,7 +29,14 @@ describe("Risk Copilot UI", () => {
     let idx = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => {
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/v1/agent/health")) {
+          return new Response(JSON.stringify({ engine: "llm", llm_provider: "gemini", preflight: { ok: true } }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         const msg = replies[idx++];
         const sse = `event: token\r\ndata: {"text":"${msg}"}\r\n\r\nevent: done\r\ndata: {"provider":"offline"}\r\n\r\n`;
         const stream = new ReadableStream({

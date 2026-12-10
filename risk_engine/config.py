@@ -85,10 +85,14 @@ class Settings(BaseSettings):
     rate_limit_simulate_per_min: int = 10
 
     # Risk Copilot Agent
-    llm_provider: str = "offline"
-    llm_model: str = "gemini-2.0-flash"
+    agent_engine: str = ""  # "llm" | "rules" (auto-defaults to llm if LLM_API_KEY is set)
+    llm_provider: str = "gemini"  # gemini|groq|openrouter|openai_compatible|anthropic|ollama|offline
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_base_url: str = ""
     llm_api_key: str = ""
+    llm_timeout_seconds: float = 20.0
+    llm_max_tokens: int = 800
+    llm_temperature: float = 0.2
     agent_api_base_url: str = "http://localhost:8000"
     agent_retention_days: int = 30
     agent_rate_limit_per_min: int = 20
@@ -97,6 +101,25 @@ class Settings(BaseSettings):
     agent_request_timeout_s: float = 20.0
     agent_temperature: float = 0.2
     agent_debug: bool = False
+
+    @property
+    def effective_agent_engine(self) -> str:
+        eng = self.agent_engine.strip().lower()
+        if eng in ("llm", "rules"):
+            return eng
+        if self.llm_provider.strip().lower() == "offline":
+            return "rules"
+        if self.llm_api_key.strip() or self.llm_provider.strip().lower() == "ollama":
+            return "llm"
+        return "rules"
+
+    @property
+    def effective_llm_timeout(self) -> float:
+        return self.llm_timeout_seconds or self.agent_request_timeout_s
+
+    @property
+    def effective_llm_temperature(self) -> float:
+        return self.llm_temperature if self.llm_temperature is not None else self.agent_temperature
 
     # Alerting channels
     alert_webhook_url: str = ""

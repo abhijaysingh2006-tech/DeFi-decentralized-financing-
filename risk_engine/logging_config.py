@@ -11,10 +11,14 @@ _RPC_KEY_RE = re.compile(
     r"(https?://[^\s\"']+/v2/)([A-Za-z0-9_\-]{6,})|(wss?://[^\s\"']+/v2/)([A-Za-z0-9_\-]{6,})|([?&](?:api_?key|apikey|token|key)=)([^&\s\"']+)",
     re.IGNORECASE,
 )
+_LLM_KEY_RE = re.compile(
+    r"\b(?:AQ\.[A-Za-z0-9_\-]{12,}|AIza[A-Za-z0-9_\-]{12,}|sk-(?:ant-|proj-|or-)?[A-Za-z0-9_\-]{12,}|gsk_[A-Za-z0-9_\-]{12,})\b"
+)
+_BEARER_RE = re.compile(r"(Bearer\s+)([A-Za-z0-9_\-\.]{12,})", re.IGNORECASE)
 
 
 def redact_secrets(text: str) -> str:
-    """Mask API keys in RPC URLs and query strings (e.g. https://.../v2/***)."""
+    """Mask API keys in RPC URLs, query strings, Bearer headers, and LLM keys."""
 
     def _repl(m: re.Match[str]) -> str:
         if m.group(1):
@@ -23,7 +27,10 @@ def redact_secrets(text: str) -> str:
             return f"{m.group(3)}***"
         return f"{m.group(5)}***"
 
-    return _RPC_KEY_RE.sub(_repl, text)
+    out = _RPC_KEY_RE.sub(_repl, text)
+    out = _LLM_KEY_RE.sub("***", out)
+    out = _BEARER_RE.sub(r"\1***", out)
+    return out
 
 
 def _redact_arg(arg: Any) -> Any:

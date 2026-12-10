@@ -27,8 +27,8 @@ from agent.grounding import (
     is_out_of_scope,
     redact_ungrounded_numbers,
 )
-from agent.metrics import AGENT_LATENCY_SECONDS, AGENT_REQUESTS_TOTAL
-from agent.providers.external import run_with_provider_or_fallback
+from agent.metrics import AGENT_LATENCY_SECONDS, AGENT_MODE_REQUESTS_TOTAL, AGENT_REQUESTS_TOTAL
+from agent.providers.external import run_llm_preflight, run_with_provider_or_fallback
 from agent.security import detect_and_redact_secrets
 from api.auth import require_scope
 from risk_engine.config import get_settings
@@ -46,6 +46,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     page_context: dict[str, Any] = Field(default_factory=dict)
     language: str = "en"
+    user_level: Literal["beginner", "advanced"] = "beginner"
     data_mode: Literal["demo", "live"] | None = None
 
 
@@ -56,8 +57,9 @@ def build_agent_cache_key(
     snapshot_version: str,
     provider: str,
     data_mode: str,
+    engine: str = "rules",
 ) -> str:
-    """Build deterministic cache key including normalized message, language, context, and snapshot."""
+    """Build deterministic cache key including normalized message, language, context, snapshot, mode, and engine."""
     norm_msg = " ".join(message.lower().split())
     raw = json.dumps(
         {
@@ -67,6 +69,7 @@ def build_agent_cache_key(
             "snap": snapshot_version,
             "provider": provider,
             "mode": data_mode,
+            "engine": engine,
         },
         sort_keys=True,
     )
@@ -123,6 +126,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.redis.ping()
     except Exception:
         app.state.redis = None
+    app.state.preflight = await run_llm_preflight()
     yield
     if getattr(app.state, "redis", None) is not None:
         await app.state.redis.aclose()
@@ -142,10 +146,14 @@ def create_agent_app() -> FastAPI:
     app.mount("/metrics", make_asgi_app())
 
     @app.get("/v1/agent/health")
-    async def agent_health() -> dict[str, Any]:
+    async def agent_health(request: Request) -> dict[str, Any]:
+        preflight = getattr(request.app.state, "preflight", {"status": "unknown", "ok": True})
         return {
             "status": "ok",
+            "engine": cfg.effective_agent_engine,
             "llm_provider": cfg.llm_provider,
+            "llm_model": cfg.llm_model,
+            "preflight": preflight,
             "data_mode": cfg.data_mode,
             "as_of": datetime.now(UTC).isoformat(),
         }
@@ -269,9 +277,10 @@ def create_agent_app() -> FastAPI:
                 snapshot_ver,
                 cfg.llm_provider,
                 req_mode,
+                cfg.effective_agent_engine,
             )
             if cfg.agent_debug:
-                logger.info("Copilot request conv=%s mode=%s cache_key=%s", conv_id, req_mode, cache_key[:28])
+                logger.info("Copilot request conv=%s mode=%s engine=%s cache_key=%s", conv_id, req_mode, cfg.effective_agent_engine, cache_key[:28])
 
             reply_dict: dict[str, Any] | None = None
             if redis_client is not None:
@@ -285,12 +294,54 @@ def create_agent_app() -> FastAPI:
                     pass
 
             if reply_dict is None:
-                reply = await run_with_provider_or_fallback(
-                    redacted_msg,
-                    body.page_context,
-                    api_key=api_key,
-                    data_mode=req_mode,
-                )
+                history: list[dict[str, Any]] = []
+                try:
+                    async with request.app.state.agent_session_factory() as session:
+                        prev_msgs = (
+                            await session.execute(
+                                select(MessageModel)
+                                .where(MessageModel.conversation_id == conv_id)
+                                .order_by(MessageModel.id.asc())
+                            )
+                        ).scalars().all()
+                        history = [
+                            {
+                                "role": m.role,
+                                "content": m.content,
+                                "data_source": (m.tool_traces[0].get("data_source", req_mode) if m.tool_traces else req_mode),
+                            }
+                            for m in prev_msgs[-10:]
+                        ]
+                except Exception:
+                    history = []
+
+                status_queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+                async def _on_status(msg_text: str) -> None:
+                    await status_queue.put(msg_text)
+
+                async def _run_reply() -> Any:
+                    try:
+                        return await run_with_provider_or_fallback(
+                            redacted_msg,
+                            body.page_context,
+                            api_key=api_key,
+                            data_mode=req_mode,
+                            language=body.language,
+                            user_level=body.user_level,
+                            history=history,
+                            status_cb=_on_status,
+                        )
+                    finally:
+                        await status_queue.put(None)
+
+                reply_task = asyncio.create_task(_run_reply())
+                while True:
+                    st = await status_queue.get()
+                    if st is None:
+                        break
+                    yield {"event": "status", "data": json.dumps({"text": st})}
+                reply = await reply_task
 
                 # Grounding check: selectively blank only unverified numbers
                 if reply.provider != "offline" and reply.tool_outputs:
@@ -309,6 +360,7 @@ def create_agent_app() -> FastAPI:
                 reply_dict = {
                     "text": final_text,
                     "provider": reply.provider,
+                    "engine": reply.engine,
                     "tool_traces": reply.tool_traces,
                     "rich_blocks": reply.rich_blocks,
                     "proposed_action": reply.proposed_action,
@@ -358,10 +410,23 @@ def create_agent_app() -> FastAPI:
                 yield {"event": "proposed_action", "data": json.dumps(reply_dict["proposed_action"])}
 
             AGENT_REQUESTS_TOTAL.labels(provider=reply_dict["provider"], status="ok").inc()
+            AGENT_MODE_REQUESTS_TOTAL.labels(
+                engine=reply_dict.get("engine", "rules"),
+                provider=reply_dict["provider"],
+                data_source=req_mode,
+                status="ok",
+            ).inc()
             AGENT_LATENCY_SECONDS.observe(time.perf_counter() - t0)
             yield {
                 "event": "done",
-                "data": json.dumps({"conversation_id": conv_id, "provider": reply_dict["provider"]}),
+                "data": json.dumps(
+                    {
+                        "conversation_id": conv_id,
+                        "provider": reply_dict["provider"],
+                        "engine": reply_dict.get("engine", "rules"),
+                        "data_source": req_mode,
+                    }
+                ),
             }
 
         return EventSourceResponse(event_stream())

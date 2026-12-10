@@ -1,14 +1,18 @@
 """Base classes for Risk Copilot LLM providers."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+StatusCallback = Callable[[str], Awaitable[None]]
 
 
 class AgentReply(BaseModel):
     text: str
     provider: str
+    engine: str = "rules"
     tool_traces: list[dict[str, Any]] = Field(default_factory=list)
     tool_outputs: list[Any] = Field(default_factory=list)
     rich_blocks: list[dict[str, Any]] = Field(default_factory=list)
