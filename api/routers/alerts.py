@@ -1,7 +1,7 @@
 """Alert rules, alert history, ack/snooze, and test-channel endpoints."""
 
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -9,14 +9,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, desc, select
 
 from alerter.adapters import ADAPTERS, get_adapter, get_channel_circuit_breaker
+from alerter.alarm_manager import AlarmManager
 from alerter.channels import dispatch_with_retry
 from alerter.routing import DEFAULT_ROUTING, is_in_quiet_hours, resolve_target_channels
+from alerter.security import verify_callback_token
+from alerter.telegram_bot import handle_telegram_update
 from api.auth import RequireAdmin, RequireRead
 from api.mode import RequestMode
 from api.rate_limit import enforce_rate_limit, get_read_limit
 from api.schemas import AlertRuleCreate, AlertRulePatch, AlertRulesResponse, AlertsResponse
 from risk_engine.config import get_settings
 from risk_engine.db import (
+    AlarmStateModel,
     AlertDeliveryModel,
     AlertModel,
     AlertRuleModel,
@@ -236,13 +240,18 @@ async def acknowledge_alert(
     api_key: str = RequireRead,
 ) -> dict[str, object]:
     now = datetime.now(UTC)
+    mgr = AlarmManager(getattr(request.app.state, "redis", None))
     async with request.app.state.session_factory() as session:
-        alert = (await session.execute(select(AlertModel).where(AlertModel.id == alert_id))).scalars().first()
-        if alert is None:
+        alarm = await mgr.acknowledge_alarm(session, alert_id, actor=api_key[:8], now=now)
+        if alarm is None:
             raise HTTPException(status_code=404, detail="Alert not found")
-        alert.status = "acknowledged"
-        alert.acknowledged_by = api_key[:8]
-        alert.updated_at = now
+        session.add(
+            AuditLogModel(
+                actor=api_key[:8],
+                action="alert_acknowledged",
+                details={"alert_id": alert_id, "data_source": alarm.data_source},
+            )
+        )
         await session.commit()
     return {"id": alert_id, "status": "acknowledged", "as_of": now.isoformat(), "data_freshness_seconds": 0.0}
 
@@ -255,14 +264,11 @@ async def snooze_alert(
     api_key: str = RequireRead,
 ) -> dict[str, object]:
     now = datetime.now(UTC)
+    mgr = AlarmManager(getattr(request.app.state, "redis", None))
     async with request.app.state.session_factory() as session:
-        alert = (await session.execute(select(AlertModel).where(AlertModel.id == alert_id))).scalars().first()
-        if alert is None:
+        alarm = await mgr.snooze_alarm(session, alert_id, minutes=body.minutes, actor=api_key[:8], now=now)
+        if alarm is None:
             raise HTTPException(status_code=404, detail="Alert not found")
-        alert.status = "snoozed"
-        alert.snoozed_until = now + timedelta(minutes=body.minutes)
-        alert.updated_at = now
-        await session.commit()
     return {"id": alert_id, "status": "snoozed", "as_of": now.isoformat(), "data_freshness_seconds": 0.0}
 
 
@@ -502,3 +508,211 @@ async def unsubscribe_web_push(
         await session.execute(delete(PushSubscriptionModel).where(PushSubscriptionModel.endpoint == body.endpoint))
         await session.commit()
     return {"status": "unsubscribed", "as_of": now.isoformat()}
+
+
+@router.get("/alerts/alarm-states")
+async def list_alarm_states(
+    request: Request,
+    mode: RequestMode,
+    api_key: str = RequireRead,
+) -> dict[str, Any]:
+    now = datetime.now(UTC)
+    async with request.app.state.session_factory() as session:
+        rows = (
+            await session.execute(
+                select(AlarmStateModel)
+                .where(AlarmStateModel.data_source == mode)
+                .order_by(desc(AlarmStateModel.updated_at))
+                .limit(100)
+            )
+        ).scalars().all()
+        states = [
+            {
+                "alert_id": r.alert_id,
+                "data_source": r.data_source,
+                "severity": r.severity,
+                "state": r.state,
+                "repeat_count": r.repeat_count,
+                "max_repeats": r.max_repeats,
+                "interval_minutes": r.interval_minutes,
+                "next_repeat_at": r.next_repeat_at.isoformat() if r.next_repeat_at else None,
+                "acknowledged_by": r.acknowledged_by,
+                "acknowledged_at": r.acknowledged_at.isoformat() if r.acknowledged_at else None,
+                "snoozed_until": r.snoozed_until.isoformat() if r.snoozed_until else None,
+                "muted_until": r.muted_until.isoformat() if r.muted_until else None,
+                "updated_at": r.updated_at.isoformat(),
+            }
+            for r in rows
+        ]
+    return {"alarm_states": states, "data_source": mode, "as_of": now.isoformat()}
+
+
+@router.post("/alerts/callback/ack")
+async def callback_ack_alert(
+    request: Request,
+    token: str = Query(..., min_length=10),
+) -> dict[str, Any]:
+    """Signed one-time callback endpoint for ntfy 'Acknowledge' action button."""
+    s = get_settings()
+    ok, parsed = verify_callback_token(token, s.alarm_callback_secret)
+    if not ok:
+        raise HTTPException(status_code=403, detail=parsed.get("error", "Invalid callback token"))
+    alert_id = int(parsed["alert_id"])
+    data_source = parsed.get("extra") or None
+    now = datetime.now(UTC)
+    mgr = AlarmManager(getattr(request.app.state, "redis", None))
+    async with request.app.state.session_factory() as session:
+        alarm = await mgr.acknowledge_alarm(
+            session, alert_id, actor="ntfy-button", data_source=data_source, now=now
+        )
+        if alarm is None:
+            raise HTTPException(status_code=404, detail="Alert not found")
+        session.add(
+            AuditLogModel(
+                actor="ntfy-button",
+                action="callback_ack",
+                details={"alert_id": alert_id, "data_source": alarm.data_source},
+            )
+        )
+        await session.commit()
+    return {"ok": True, "alert_id": alert_id, "status": "acknowledged", "state": alarm.state}
+
+
+@router.post("/alerts/callback/snooze")
+async def callback_snooze_alert(
+    request: Request,
+    token: str = Query(..., min_length=10),
+    minutes: int = Query(15, ge=1, le=1440),
+) -> dict[str, Any]:
+    """Signed one-time callback endpoint for external snooze buttons."""
+    s = get_settings()
+    ok, parsed = verify_callback_token(token, s.alarm_callback_secret)
+    if not ok:
+        raise HTTPException(status_code=403, detail=parsed.get("error", "Invalid callback token"))
+    alert_id = int(parsed["alert_id"])
+    data_source = parsed.get("extra") or None
+    now = datetime.now(UTC)
+    mgr = AlarmManager(getattr(request.app.state, "redis", None))
+    async with request.app.state.session_factory() as session:
+        alarm = await mgr.snooze_alarm(
+            session, alert_id, minutes=minutes, actor="callback-button", data_source=data_source, now=now
+        )
+        if alarm is None:
+            raise HTTPException(status_code=404, detail="Alert not found")
+    return {"ok": True, "alert_id": alert_id, "status": "snoozed", "state": alarm.state}
+
+
+@router.post("/telegram/webhook")
+async def telegram_webhook(request: Request) -> dict[str, Any]:
+    """Optional Telegram webhook receiver when TELEGRAM_MODE=webhook."""
+    s = get_settings()
+    if s.telegram_webhook_secret:
+        hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if hdr != s.telegram_webhook_secret:
+            raise HTTPException(status_code=403, detail="Invalid Telegram webhook secret")
+    update = await request.json()
+    mgr = AlarmManager(getattr(request.app.state, "redis", None))
+    async with request.app.state.session_factory() as session:
+        return await handle_telegram_update(update, session, mgr)
+
+
+@router.post("/notifications/test-alarm")
+async def send_test_alarm(
+    request: Request,
+    mode: RequestMode,
+    api_key: str = RequireAdmin,
+) -> dict[str, Any]:
+    """Send a clearly labeled TEST Critical alarm (with 2-repeat cap) to phone channels."""
+    await enforce_rate_limit(request, key=f"test-alarm:{api_key}", limit=5, window_seconds=60)
+    now = datetime.now(UTC)
+    mgr = AlarmManager(getattr(request.app.state, "redis", None))
+    async with request.app.state.session_factory() as session:
+        alert = AlertModel(
+            rule_id=0,
+            scope_key="test:phone-alarm",
+            dedup_key=f"test-alarm:{int(now.timestamp())}",
+            severity="critical",
+            status="active",
+            message="[TEST ALARM] Phone alarm verification — press Acknowledge to stop repeats.",
+            metric_value=92.5,
+            threshold=80.0,
+            data_source=mode,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(alert)
+        await session.flush()
+
+        payload: dict[str, Any] = {
+            "alert_id": alert.id,
+            "severity": "critical",
+            "status": "active",
+            "data_source": mode,
+            "message": alert.message,
+            "metric_value": 92.5,
+            "threshold": 80.0,
+            "timestamp": now.isoformat(),
+        }
+        results: list[dict[str, Any]] = []
+        telegram_refs: list[dict[str, Any]] = []
+        for ch in ("telegram", "ntfy"):
+            adapter = get_adapter(ch)
+            ok_cfg, err_cfg = adapter.validate_config()
+            if not ok_cfg:
+                results.append({"channel": ch, "ok": False, "error": err_cfg or "Not configured"})
+                continue
+            t0 = time.perf_counter()
+            ok, attempts, err = await dispatch_with_retry(ch, payload, max_attempts=2)
+            lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            if ch == "telegram" and payload.get("_telegram_message_refs"):
+                telegram_refs.extend(payload["_telegram_message_refs"])
+            session.add(
+                AlertDeliveryModel(
+                    alert_id=alert.id,
+                    channel=ch,
+                    status="sent" if ok else "dlq",
+                    attempts=attempts,
+                    latency_ms=lat_ms,
+                    last_error=err,
+                    payload={k: v for k, v in payload.items() if not k.startswith("_")},
+                    data_source=mode,
+                )
+            )
+            results.append({"channel": ch, "ok": ok, "attempts": attempts, "error": err})
+
+        await session.commit()
+        await mgr.register_critical_alarm(
+            session,
+            alert,
+            interval_minutes=1,
+            max_repeats=2,
+            telegram_message_ids=telegram_refs,
+            now=now,
+        )
+    return {"alert_id": alert.id, "results": results, "data_source": mode, "as_of": now.isoformat()}
+
+
+@router.post("/alerts/mute-all")
+async def mute_all_alarms(
+    request: Request,
+    mode: RequestMode,
+    minutes: int = Query(60, ge=1, le=1440),
+    api_key: str = RequireRead,
+) -> dict[str, Any]:
+    now = datetime.now(UTC)
+    mgr = AlarmManager(getattr(request.app.state, "redis", None))
+    async with request.app.state.session_factory() as session:
+        until = await mgr.mute_all(session, mode, minutes=minutes, actor=api_key[:8], now=now)
+    return {"status": "muted", "data_source": mode, "muted_until": until.isoformat()}
+
+
+@router.post("/alerts/unmute-all")
+async def unmute_all_alarms(
+    request: Request,
+    mode: RequestMode,
+    api_key: str = RequireRead,
+) -> dict[str, Any]:
+    mgr = AlarmManager(getattr(request.app.state, "redis", None))
+    async with request.app.state.session_factory() as session:
+        await mgr.unmute_all(session, mode)
+    return {"status": "unmuted", "data_source": mode}

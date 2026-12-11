@@ -130,6 +130,15 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     alert_telegram_chat_id: str = ""
     telegram_chat_id: str = ""
+    telegram_mode: str = "polling"  # polling | webhook
+    telegram_webhook_secret: str = ""
+    telegram_send_alarm_audio: bool = False
+    telegram_rate_limit_per_sec: float = 25.0
+    alarm_repeat_interval_minutes: int = 2
+    alarm_repeat_cap: int = 10
+    alarm_callback_secret: str = "dev-alarm-callback-secret"
+    dashboard_base_url: str = "http://localhost:5173"
+    api_public_base_url: str = "http://localhost:8000"
     alert_pagerduty_routing_key: str = ""
     ntfy_topic: str = ""
     ntfy_server: str = "https://ntfy.sh"
@@ -158,7 +167,13 @@ class Settings(BaseSettings):
 
     @property
     def effective_telegram_chat_id(self) -> str:
-        return self.alert_telegram_chat_id or self.telegram_chat_id
+        ids = self.effective_telegram_chat_ids
+        return ids[0] if ids else ""
+
+    @property
+    def effective_telegram_chat_ids(self) -> list[str]:
+        raw = self.alert_telegram_chat_id or self.telegram_chat_id
+        return [c.strip() for c in raw.split(",") if c.strip()]
 
     @property
     def effective_discord_url(self) -> str:

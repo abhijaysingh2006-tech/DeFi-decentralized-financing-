@@ -275,6 +275,29 @@ class PushSubscriptionModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class AlarmStateModel(Base):
+    """Persistent state machine per alert for repeat-until-ack phone & dashboard alarms."""
+
+    __tablename__ = "alarm_states"
+
+    alert_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    data_source: Mapped[str] = mapped_column(String(16), nullable=False, default="demo")
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, default="critical")
+    state: Mapped[str] = mapped_column(String(24), nullable=False, default="NEW")
+    repeat_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_repeats: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
+    interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    next_repeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    telegram_message_ids: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    acknowledged_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    snoozed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    muted_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
 class SimulationJobModel(Base):
     """Async cascade simulation job."""
 

@@ -15,7 +15,17 @@ interface AlertItem {
   status: string;
   message: string;
   metric_value: number;
+  acknowledged_by?: string | null;
   created_at: string;
+}
+
+interface AlarmStateItem {
+  alert_id: number;
+  state: string;
+  repeat_count: number;
+  max_repeats: number;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
 }
 
 interface DeliveryItem {
@@ -80,6 +90,12 @@ export function AlertsPage() {
   const deliveriesQ = useQuery({
     queryKey: ["alert-deliveries", dataMode],
     queryFn: () => apiFetch<{ deliveries: DeliveryItem[] }>("/v1/alerts/deliveries?limit=100", { dataMode }),
+    refetchInterval: 5000,
+  });
+
+  const alarmStatesQ = useQuery({
+    queryKey: ["alarm-states", dataMode],
+    queryFn: () => apiFetch<{ alarm_states: AlarmStateItem[] }>("/v1/alerts/alarm-states", { dataMode }),
     refetchInterval: 5000,
   });
 
@@ -315,12 +331,24 @@ export function AlertsPage() {
         <ul className="space-y-3">
           {filteredAlerts.map((a) => {
             const dels = (deliveriesQ.data?.deliveries ?? []).filter((d) => d.alert_id === a.id);
+            const st = (alarmStatesQ.data?.alarm_states ?? []).find((s) => s.alert_id === a.id);
             return (
               <li key={a.id} className="rounded-lg border border-slate-200 p-3.5 text-sm dark:border-slate-800">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge status={a.severity === "critical" ? "Critical" : a.severity === "warning" ? "Watch" : "Safe"} />
                     <span className="rounded bg-slate-100 px-2 py-0.5 text-xs capitalize dark:bg-slate-800">{a.status}</span>
+                    {st && (
+                      <span className="rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                        {st.state} • Repeats {st.repeat_count}/{st.max_repeats}
+                      </span>
+                    )}
+                    {(st?.acknowledged_by || a.acknowledged_by) && (
+                      <span className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                        Ack by {st?.acknowledged_by ?? a.acknowledged_by}
+                        {st?.acknowledged_at ? ` at ${new Date(st.acknowledged_at).toLocaleTimeString()}` : ""}
+                      </span>
+                    )}
                   </div>
                   <span className="text-xs text-slate-400">{new Date(a.created_at).toLocaleTimeString()}</span>
                 </div>

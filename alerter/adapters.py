@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 
 from alerter.routing import format_alert_message
-from alerter.security import validate_external_url
+from alerter.security import sign_callback_token, validate_external_url, validate_ntfy_topic
 from risk_engine.config import get_settings
 from risk_engine.logging_config import redact_secrets
 
@@ -122,25 +122,73 @@ class TelegramAdapter(ChannelAdapter):
         s = get_settings()
         if not s.effective_telegram_token:
             return False, "TELEGRAM_BOT_TOKEN missing"
-        if not s.effective_telegram_chat_id:
+        if not s.effective_telegram_chat_ids:
             return False, "TELEGRAM_CHAT_ID missing"
         return True, None
 
     async def send(self, payload: dict[str, Any]) -> None:
+        from alerter.telegram_bot import (
+            build_alert_keyboard,
+            generate_alarm_wav_bytes,
+            telegram_api_post,
+        )
+
         s = get_settings()
+        ok, err = self.validate_config()
+        if not ok:
+            raise ValueError(err or "Invalid Telegram configuration")
+
         msg = format_alert_message(payload)
-        url = f"https://api.telegram.org/bot{s.effective_telegram_token}/sendMessage"
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            resp = await client.post(
-                url,
-                json={
-                    "chat_id": s.effective_telegram_chat_id,
-                    "text": msg["telegram_html"],
+        text = msg["telegram_html"]
+        repeat_n = int(payload.get("repeat_count") or 0)
+        if repeat_n > 0:
+            max_r = int(payload.get("max_repeats") or s.alarm_repeat_cap)
+            if payload.get("is_final_repeat"):
+                text = f"⚠️ <b>STILL UNACKNOWLEDGED (Final Repeat #{repeat_n}/{max_r})</b>\n" + text
+            else:
+                text = f"🔁 <b>ALARM REPEAT #{repeat_n}/{max_r}</b>\n" + text
+
+        alert_id = int(payload.get("alert_id") or 0)
+        data_source = str(payload.get("data_source") or "demo")
+        is_resolved = bool(payload.get("resolved"))
+        reply_markup = (
+            build_alert_keyboard(alert_id, data_source)
+            if (alert_id > 0 and not is_resolved)
+            else None
+        )
+
+        refs: list[dict[str, Any]] = []
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            for chat_id in s.effective_telegram_chat_ids:
+                body: dict[str, Any] = {
+                    "chat_id": chat_id,
+                    "text": text,
                     "parse_mode": "HTML",
                     "disable_web_page_preview": True,
-                },
-            )
-            resp.raise_for_status()
+                    "disable_notification": False,
+                }
+                if reply_markup is not None:
+                    body["reply_markup"] = reply_markup
+                res = await telegram_api_post("sendMessage", json_body=body, client=client)
+                msg_id = (res.get("result") or {}).get("message_id")
+                if msg_id is not None:
+                    refs.append({"chat_id": chat_id, "message_id": msg_id})
+
+                sev = str(payload.get("severity", "")).lower()
+                if s.telegram_send_alarm_audio and sev == "critical" and not is_resolved:
+                    wav = generate_alarm_wav_bytes()
+                    await telegram_api_post(
+                        "sendAudio",
+                        data={
+                            "chat_id": chat_id,
+                            "title": "DeFi Risk Critical Alarm",
+                            "disable_notification": "false",
+                        },
+                        files={"audio": ("alarm.wav", wav, "audio/wav")},
+                        client=client,
+                    )
+
+        payload["_telegram_message_refs"] = refs
 
 
 class DiscordAdapter(ChannelAdapter):
@@ -168,19 +216,52 @@ class NtfyAdapter(ChannelAdapter):
 
     def validate_config(self) -> tuple[bool, str | None]:
         s = get_settings()
-        if not s.ntfy_topic:
-            return False, "NTFY_TOPIC missing"
+        ok_topic, err_topic = validate_ntfy_topic(s.ntfy_topic)
+        if not ok_topic:
+            return False, err_topic
         return validate_external_url(s.ntfy_server or "https://ntfy.sh")
 
     async def send(self, payload: dict[str, Any]) -> None:
         s = get_settings()
         ok, err = self.validate_config()
         if not ok:
-            raise ValueError(err or "Invalid ntfy server URL")
+            raise ValueError(err or "Invalid ntfy configuration")
         msg = format_alert_message(payload)
         sev = str(payload.get("severity", "info")).lower()
-        prio = "5" if sev == "critical" else ("4" if sev == "warning" else "3")
-        headers = {"Title": msg["title"][:120], "Priority": prio}
+        is_resolved = bool(payload.get("resolved"))
+        prio = "3" if is_resolved else ("5" if sev == "critical" else ("4" if sev == "warning" else "3"))
+        tags = (
+            "white_check_mark"
+            if is_resolved
+            else ("rotating_light,warning" if sev == "critical" else ("warning" if sev == "warning" else "information_source"))
+        )
+        data_source = str(payload.get("data_source") or "demo")
+        click_url = f"{s.dashboard_base_url.rstrip('/')}/alerts?mode={data_source}"
+        actions = [f"view, View dashboard, {click_url}"]
+        alert_id = int(payload.get("alert_id") or 0)
+        if alert_id > 0 and not is_resolved:
+            ack_tok = sign_callback_token(
+                "ack",
+                alert_id,
+                s.alarm_callback_secret,
+                ttl_seconds=86400,
+                extra=data_source,
+            )
+            ack_url = f"{s.api_public_base_url.rstrip('/')}/v1/alerts/callback/ack?token={ack_tok}"
+            actions.append(f"http, Acknowledge, {ack_url}, method=POST")
+
+        title = msg["title"]
+        repeat_n = int(payload.get("repeat_count") or 0)
+        if repeat_n > 0:
+            title = f"[Repeat #{repeat_n}] {title}"
+
+        headers: dict[str, str] = {
+            "Title": title[:120],
+            "Priority": prio,
+            "Tags": tags,
+            "Click": click_url,
+            "Actions": "; ".join(actions),
+        }
         if s.ntfy_token:
             headers["Authorization"] = f"Bearer {s.ntfy_token}"
         target = f"{(s.ntfy_server or 'https://ntfy.sh').rstrip('/')}/{s.ntfy_topic.strip()}"

@@ -22,3 +22,33 @@ With zero external keys, the web app provides a full severity-based alarm system
 - **Quiet Hours**: Default `23:00–07:00 Asia/Kolkata` — only `Critical` alerts dispatch externally.
 - **Demo Safety**: Demo alerts stay in-app by default. Enabling **"Send demo alerts to my channels"** in Settings tags every external message with `[DEMO - SAMPLE DATA]`.
 - **Reliability**: Exponential backoff + jitter, per-channel rate limiting & 60s circuit breaker, dead-letter tracking (`dlq`), and a **Resend** button in Alert Center.
+
+
+## Phone-Grade Alarm Mode (Telegram + ntfy)
+
+### Honest Limits
+Mobile operating systems (Android and iOS) control notification sounds and Do Not Disturb (DND) locally — a backend server cannot force a siren through OS-level DND. Instead, Phone Alarm Mode combines:
+1. **Repeat-Until-Ack (`AlarmManager`)**: Critical alerts re-send every `ALARM_REPEAT_INTERVAL_MINUTES` (default `2`, capped at `ALARM_REPEAT_CAP` = `10` in Live, `2` in Demo) until acknowledged from Telegram, ntfy, or the Dashboard.
+2. **Urgent Priority (`ntfy` Priority 5)**: Maps Critical alerts to ntfy Priority `5` (`Urgent`) with `rotating_light` tags and one-tap signed `Acknowledge` action buttons.
+3. **Optional Telegram Audio (`TELEGRAM_SEND_ALARM_AUDIO=true`)**: Generates an in-memory dual-tone PCM WAV alarm clip and attaches it via `sendAudio` on Critical alerts.
+
+### Phone Setup Checklist
+- **Android**:
+  - In **ntfy**, subscribe to a random >= 12 character topic (use the Settings > Notifications wizard generator). Long-press an urgent notification -> **Settings -> Override Do Not Disturb** -> ON, and assign a loud alarm ringtone.
+  - In **Telegram**, open your bot chat -> tap the bot name -> **Notifications -> Customize -> Override Do Not Disturb** / custom sound.
+- **iPhone (iOS)**:
+  - iOS has no third-party siren override; instead go to **Settings -> Focus -> [Your Focus] -> Apps -> Add Telegram & ntfy**, and enable **Time-Sensitive Notifications** where available.
+
+### Telegram Bot Commands (Allowlisted Chats Only)
+- `/start`: Links and confirms your chat ID is in `TELEGRAM_CHAT_ID`.
+- `/status`: Shows max protocol risk score, open alerts, and global mute state.
+- `/alerts`: Lists the last 5 alerts.
+- `/ack [id]`: Acknowledges the latest (or specified) alert and stops repeats everywhere.
+- `/snooze [30m|1h]`: Snoozes the latest active alert.
+- `/mute [1h]` / `/unmute`: Toggles global mute for the active mode.
+- `/test`: Confirms bot connectivity.
+
+### Security & Troubleshooting
+- `TELEGRAM_MODE=polling` (default) requires no public webhook URL; set `TELEGRAM_MODE=webhook` + `TELEGRAM_WEBHOOK_SECRET` if deploying behind HTTPS.
+- Inline keyboard and ntfy action buttons use HMAC-SHA256 expiring tokens with single-use nonce replay protection (`ALARM_CALLBACK_SECRET`).
+- `NTFY_TOPIC` must be >= 12 characters and non-guessable because public ntfy topics are readable by anyone who knows the topic name.

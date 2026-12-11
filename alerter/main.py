@@ -11,9 +11,11 @@ import redis.asyncio as aioredis
 from prometheus_client import start_http_server
 from sqlalchemy import select
 
+from alerter.alarm_manager import AlarmManager
 from alerter.channels import dispatch_with_retry
 from alerter.dedup import evaluate_hysteresis, should_dispatch_alert
 from alerter.routing import is_in_quiet_hours, resolve_target_channels
+from alerter.telegram_bot import poll_telegram_updates
 from risk_engine.config import get_settings
 from risk_engine.db import (
     AlertDeliveryModel,
@@ -108,6 +110,9 @@ async def process_alert_signal(
                 existing.resolved_at = now
                 existing.updated_at = now
                 await session.commit()
+                await AlarmManager(redis_client).resolve_alarm(
+                    session, existing.id, data_source=data_source, now=now
+                )
                 ALERTS_EMITTED_TOTAL.labels(severity=rule.severity, status="resolved").inc()
                 await redis_client.xadd(
                     STREAM_UPDATES,
@@ -121,6 +126,7 @@ async def process_alert_signal(
                             "dedup_key": dedup_key,
                             "severity": rule.severity,
                             "status": "resolved",
+                            "resolved": True,
                             "data_source": data_source,
                             "message": f"[RESOLVED] {rule.name}: {metric}={value:.3f}",
                         },
@@ -171,10 +177,13 @@ async def process_alert_signal(
                 "message": signal_msg,
                 "timestamp": now.isoformat(),
             }
+            telegram_refs: list[dict[str, Any]] = []
             for ch in target_channels:
                 t0 = time.perf_counter()
                 ok, attempts, err = await dispatch_with_retry(ch, payload)
                 lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                if ch == "telegram" and payload.get("_telegram_message_refs"):
+                    telegram_refs.extend(payload["_telegram_message_refs"])
                 session.add(
                     AlertDeliveryModel(
                         alert_id=alert.id,
@@ -183,16 +192,81 @@ async def process_alert_signal(
                         attempts=attempts,
                         latency_ms=lat_ms,
                         last_error=err,
-                        payload=payload,
+                        payload={k: v for k, v in payload.items() if not k.startswith("_")},
                         data_source=data_source,
                     )
                 )
 
             await session.commit()
+            if rule.severity == "critical":
+                await AlarmManager(redis_client).register_critical_alarm(
+                    session,
+                    alert,
+                    telegram_message_ids=telegram_refs,
+                    now=now,
+                )
             await redis_client.xadd(
                 STREAM_UPDATES,
-                {"data": json.dumps({"type": "alert", "data_source": data_source, "alert": payload})},
+                {"data": json.dumps({"type": "alert", "data_source": data_source, "alert": {k: v for k, v in payload.items() if not k.startswith("_")}})},
             )
+
+
+async def dispatch_alarm_repeat(
+    session_factory: Any,
+    redis_client: Any,
+    alert: AlertModel,
+    alarm: Any,
+    *,
+    is_final_cap_notice: bool = False,
+) -> None:
+    """Dispatch a repeat-until-ack notification to Telegram and ntfy for a due Critical alarm."""
+    now = datetime.now(UTC)
+    s = get_settings()
+    async with session_factory() as session:
+        cfg = (
+            await session.execute(
+                select(NotificationSettingsModel).where(NotificationSettingsModel.id == 1)
+            )
+        ).scalars().first()
+        allow_demo_ext = cfg.send_demo_external if cfg else s.allow_demo_external_alerts
+        channels = resolve_target_channels(
+            severity=alert.severity,
+            data_source=alert.data_source,
+            routing_config=cfg.routing if (cfg and cfg.routing) else None,
+            allow_demo_external=allow_demo_ext,
+            in_quiet_hours=False,  # Critical repeats bypass quiet hours
+        )
+        phone_channels = [ch for ch in channels if ch in ("telegram", "ntfy")]
+        payload: dict[str, Any] = {
+            "alert_id": alert.id,
+            "severity": alert.severity,
+            "status": alert.status,
+            "data_source": alert.data_source,
+            "message": alert.message,
+            "metric_value": alert.metric_value,
+            "threshold": alert.threshold,
+            "repeat_count": alarm.repeat_count,
+            "max_repeats": alarm.max_repeats,
+            "is_final_repeat": is_final_cap_notice,
+            "timestamp": now.isoformat(),
+        }
+        for ch in phone_channels:
+            t0 = time.perf_counter()
+            ok, attempts, err = await dispatch_with_retry(ch, payload, max_attempts=2)
+            lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            session.add(
+                AlertDeliveryModel(
+                    alert_id=alert.id,
+                    channel=ch,
+                    status="sent" if ok else "dlq",
+                    attempts=attempts,
+                    latency_ms=lat_ms,
+                    last_error=err,
+                    payload={k: v for k, v in payload.items() if not k.startswith("_")},
+                    data_source=alert.data_source,
+                )
+            )
+        await session.commit()
 
 
 async def run_alerter() -> None:
@@ -200,32 +274,58 @@ async def run_alerter() -> None:
     start_http_server(9103)
     redis_client = aioredis.from_url(settings.redis_url, decode_responses=True)
     session_factory = get_async_session_factory()
+    alarm_mgr = AlarmManager(redis_client)
 
     with contextlib.suppress(Exception):
         await redis_client.xgroup_create(STREAM_ALERTS, CONSUMER_GROUP, id="0", mkstream=True)
 
+    stop_event = asyncio.Event()
+    poll_task = asyncio.create_task(poll_telegram_updates(stop_event))
+    last_repeat_check = 0.0
+
     logger.info("alerter service started, listening on %s", STREAM_ALERTS)
-    while True:
-        try:
-            messages = await redis_client.xreadgroup(
-                CONSUMER_GROUP, CONSUMER_NAME, {STREAM_ALERTS: ">"}, count=50, block=1000
-            )
-            if not messages:
-                continue
-            for _stream, entries in messages:
-                for msg_id, fields in entries:
-                    try:
-                        signal = json.loads(fields.get("data", "{}"))
-                        await process_alert_signal(signal, redis_client, session_factory)
-                    except Exception as exc:
-                        logger.exception("Failed processing alert signal %s: %s", msg_id, exc)
-                    finally:
-                        await redis_client.xack(STREAM_ALERTS, CONSUMER_GROUP, msg_id)
-        except asyncio.CancelledError:
-            break
-        except Exception as exc:
-            logger.exception("Alerter loop error: %s", exc)
-            await asyncio.sleep(1.0)
+    try:
+        while True:
+            try:
+                now_mono = time.monotonic()
+                if now_mono - last_repeat_check >= 5.0:
+                    last_repeat_check = now_mono
+                    async with session_factory() as session:
+                        await alarm_mgr.process_due_repeats(
+                            session,
+                            lambda a, st, is_final_cap_notice=False: dispatch_alarm_repeat(
+                                session_factory,
+                                redis_client,
+                                a,
+                                st,
+                                is_final_cap_notice=is_final_cap_notice,
+                            ),
+                        )
+
+                messages = await redis_client.xreadgroup(
+                    CONSUMER_GROUP, CONSUMER_NAME, {STREAM_ALERTS: ">"}, count=50, block=1000
+                )
+                if not messages:
+                    continue
+                for _stream, entries in messages:
+                    for msg_id, fields in entries:
+                        try:
+                            signal = json.loads(fields.get("data", "{}"))
+                            await process_alert_signal(signal, redis_client, session_factory)
+                        except Exception as exc:
+                            logger.exception("Failed processing alert signal %s: %s", msg_id, exc)
+                        finally:
+                            await redis_client.xack(STREAM_ALERTS, CONSUMER_GROUP, msg_id)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.exception("Alerter loop error: %s", exc)
+                await asyncio.sleep(1.0)
+    finally:
+        stop_event.set()
+        poll_task.cancel()
+        with contextlib.suppress(Exception):
+            await poll_task
 
 
 if __name__ == "__main__":

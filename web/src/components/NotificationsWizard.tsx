@@ -85,7 +85,34 @@ export function NotificationsWizard() {
   const [digestEnabled, setDigestEnabled] = useState(false);
   const [sendDemoExternal, setSendDemoExternal] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
+  const [testAlarmResults, setTestAlarmResults] = useState<
+    Array<{ channel: string; ok: boolean; error?: string | null }> | null
+  >(null);
+  const [ntfyDraftTopic, setNtfyDraftTopic] = useState(() => `defi-risk-${Math.random().toString(16).slice(2, 14)}`);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
+
+  const regenerateNtfyTopic = () => {
+    const arr = new Uint8Array(8);
+    if (typeof window !== "undefined" && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(arr);
+    } else {
+      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+    }
+    const hex = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+    setNtfyDraftTopic(`defi-risk-${hex}`);
+  };
+
+  const runPhoneTestAlarm = async () => {
+    try {
+      const res = await apiFetch<{
+        alert_id: number;
+        results: Array<{ channel: string; ok: boolean; error?: string | null }>;
+      }>("/v1/notifications/test-alarm", { method: "POST", dataMode });
+      setTestAlarmResults(res.results);
+    } catch (e) {
+      setTestAlarmResults([{ channel: "phone_alarm", ok: false, error: String(e) }]);
+    }
+  };
 
   const settingsQ = useQuery({
     queryKey: ["notif-settings", dataMode],
@@ -223,6 +250,11 @@ export function NotificationsWizard() {
         </label>
       </div>
 
+      {/* Honest Limits Banner */}
+      <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+        <strong>Honest Limits (Phone Alarms):</strong> Mobile OSes (Android &amp; iOS) control notification sounds and Do Not Disturb — a server cannot force a siren through DND. Instead, Critical alerts use <strong>repeat-until-ack every {escalationMinutes}m</strong>, <strong>ntfy Urgent priority (5)</strong>, and the phone DND checklist below.
+      </div>
+
       {/* 5-Step Wizard Navigation */}
       <div className="mb-4 flex flex-wrap gap-2">
         {[
@@ -284,14 +316,71 @@ export function NotificationsWizard() {
                 </div>
                 <p className="mt-1 font-mono text-[11px] text-slate-500">Env vars (.env only): {g.envVars}</p>
                 <p className="mt-1 text-slate-600 dark:text-slate-300">{g.guide}</p>
+                {ch === "telegram" && (
+                  <p className="mt-1.5 rounded bg-indigo-50 p-2 text-[11px] text-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200">
+                    Tip: Once your token and chat ID are in <code>.env</code>, send <code>/start</code> to your bot to verify allowlist linking, then use <code>/status</code>, <code>/ack</code>, <code>/snooze 30m</code>, or <code>/mute 1h</code>.
+                  </p>
+                )}
+                {ch === "ntfy" && (
+                  <div className="mt-2 space-y-1.5 rounded bg-slate-50 p-2.5 dark:bg-slate-800/50">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold">Random Private Topic:</span>
+                      <code className="rounded bg-white px-2 py-0.5 font-mono text-[11px] dark:bg-slate-900">{ntfyDraftTopic}</code>
+                      <button
+                        type="button"
+                        onClick={regenerateNtfyTopic}
+                        className="rounded border border-slate-300 px-2 py-0.5 text-[11px] font-semibold hover:bg-white dark:border-slate-700"
+                      >
+                        Regenerate
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Subscribe link: <code>ntfy://ntfy.sh/{ntfyDraftTopic}</code> • Apps:{" "}
+                      <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noreferrer" className="underline">Android</a> /{" "}
+                      <a href="https://apps.apple.com/us/app/ntfy/id1625396347" target="_blank" rel="noreferrer" className="underline">iOS</a>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+            <div className="font-bold">📱 Phone DND &amp; Sound Checklist</div>
+            <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-600 dark:text-slate-300">
+              <li><strong>Android:</strong> Long-press ntfy &amp; Telegram notifications → enable <em>Override Do Not Disturb</em> for Urgent (priority 5) and your bot chat; set a loud custom alarm ringtone.</li>
+              <li><strong>iPhone (iOS):</strong> Settings → Focus → add Telegram &amp; ntfy to <em>Allowed Apps</em> and enable <em>Time-Sensitive Notifications</em>.</li>
+            </ul>
+          </div>
         </div>
       )}
 
       {step === 3 && (
-        <div className="space-y-2 text-xs">
+        <div className="space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/70 p-3 dark:border-rose-900/50 dark:bg-rose-950/30">
+            <div>
+              <div className="font-bold text-rose-900 dark:text-rose-200">Phone Alarm Verification (2-Repeat Cycle)</div>
+              <p className="text-[11px] text-rose-700 dark:text-rose-300">Sends a labeled [TEST ALARM] to Telegram &amp; ntfy so you can test sound + Acknowledge button.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void runPhoneTestAlarm()}
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-700"
+            >
+              <Send className="h-3.5 w-3.5" /> Send test alarm
+            </button>
+          </div>
+          {testAlarmResults && (
+            <div className="space-y-1 rounded-lg border border-slate-200 p-2.5 dark:border-slate-800">
+              {testAlarmResults.map((r) => (
+                <div key={r.channel} className="flex items-center justify-between">
+                  <span className="font-semibold capitalize">{r.channel}</span>
+                  <span className={r.ok ? "font-semibold text-emerald-600" : "font-semibold text-rose-600"}>
+                    {r.ok ? "PASS (Sent)" : `FAIL: ${r.error ?? "Error"}`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
           {selectedChannels.map((ch) => {
             const tr = testResults[ch];
             return (
