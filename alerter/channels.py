@@ -1,22 +1,21 @@
-"""Outbound alert channel dispatchers with HMAC signing, retry, and backoff."""
+"""Outbound alert channel dispatchers with retry, jitter, circuit breaker, and secret redaction."""
 
 import asyncio
-import hashlib
-import hmac
-import json
+import random
 from typing import Any
 
 import httpx
 
+from alerter.adapters import get_adapter, get_channel_circuit_breaker, sign_hmac_sha256
 from risk_engine.config import get_settings
+from risk_engine.logging_config import redact_secrets
 
-
-def sign_hmac_sha256(payload_bytes: bytes, secret: str) -> str:
-    """Compute hex HMAC-SHA256 signature for webhook verification."""
-    return hmac.new(secret.encode("utf-8"), payload_bytes, hashlib.sha256).hexdigest()
+__all__ = ["dispatch_with_retry", "send_discord", "send_pagerduty", "send_telegram", "send_webhook", "sign_hmac_sha256"]
 
 
 async def send_webhook(url: str, payload: dict[str, Any], secret: str) -> None:
+    import json
+
     body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     sig = sign_hmac_sha256(body, secret)
     async with httpx.AsyncClient(timeout=5.0) as client:
@@ -63,40 +62,49 @@ async def dispatch_with_retry(
     channel: str,
     payload: dict[str, Any],
     max_attempts: int = 3,
-    base_delay: float = 0.5,
+    base_delay: float = 0.4,
 ) -> tuple[bool, int, str | None]:
-    """Dispatch alert to channel with exponential backoff. Returns (ok, attempts, last_error)."""
+    """Dispatch alert to channel with exponential backoff + jitter and per-channel circuit breaker."""
     settings = get_settings()
-    last_err: str | None = None
+    cb = get_channel_circuit_breaker()
 
-    for attempt in range(1, max_attempts + 1):
-        try:
-            if channel == "in_app":
-                return True, attempt, None
-            if channel == "webhook":
-                if not settings.alert_webhook_url:
-                    return True, attempt, None  # no-op if unconfigured
-                await send_webhook(settings.alert_webhook_url, payload, settings.alert_webhook_secret)
-                return True, attempt, None
-            if channel == "discord":
-                if not settings.alert_discord_webhook_url:
-                    return True, attempt, None
-                await send_discord(settings.alert_discord_webhook_url, payload)
-                return True, attempt, None
-            if channel == "telegram":
-                if not (settings.alert_telegram_bot_token and settings.alert_telegram_chat_id):
-                    return True, attempt, None
-                await send_telegram(settings.alert_telegram_bot_token, settings.alert_telegram_chat_id, payload)
-                return True, attempt, None
-            if channel == "pagerduty":
-                if not settings.alert_pagerduty_routing_key:
-                    return True, attempt, None
+    if channel == "pagerduty":
+        if not settings.alert_pagerduty_routing_key:
+            return True, 1, None
+        for attempt in range(1, max_attempts + 1):
+            try:
                 await send_pagerduty(settings.alert_pagerduty_routing_key, payload)
                 return True, attempt, None
-            return False, attempt, f"Unknown channel: {channel}"
-        except Exception as exc:
-            last_err = str(exc)
-            if attempt < max_attempts:
+            except Exception as exc:
+                if attempt == max_attempts:
+                    return False, attempt, redact_secrets(str(exc))
                 await asyncio.sleep(base_delay * (2 ** (attempt - 1)))
+
+    adapter = get_adapter(channel)
+    if adapter is None:
+        return False, 1, f"Unknown channel: {channel}"
+
+    ok_cfg, _reason = adapter.validate_config()
+    if not ok_cfg:
+        return True, 1, None  # Unconfigured channels are clean no-ops
+
+    if cb.is_open(channel):
+        return False, 0, f"Circuit breaker open for {channel}"
+
+    if not adapter.rate_limit():
+        return False, 0, f"Rate limit exceeded for {channel}"
+
+    last_err: str | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            await adapter.send(payload)
+            cb.record_success(channel)
+            return True, attempt, None
+        except Exception as exc:
+            last_err = redact_secrets(str(exc))
+            cb.record_failure(channel)
+            if attempt < max_attempts:
+                jitter = random.uniform(0.0, 0.25)
+                await asyncio.sleep(base_delay * (2 ** (attempt - 1)) + jitter)
 
     return False, max_attempts, last_err

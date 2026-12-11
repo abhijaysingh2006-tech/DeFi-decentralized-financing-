@@ -83,29 +83,46 @@ async def trigger_demo_crash(
                     .limit(150)
                 )
             ).scalars().all()
-            for idx, r in enumerate(rows):
+            created_alerts: list[AlertModel] = []
+            for _idx, r in enumerate(rows):
                 asset = next(iter((r.collaterals or {"ETH": r.collateral_usd}).keys()), "ETH")
                 mult = step.price_multipliers.get(asset, 0.75)
                 r.collateral_usd = round(r.collateral_usd * mult, 2)
                 r.health_factor = round((r.collateral_usd * r.weighted_lt) / r.debt_usd if r.debt_usd > 0 else 999.0, 4)
                 r.risk_tier = classify_risk_tier(r.health_factor)
                 r.updated_at = now
-                if r.health_factor < 1.05 and idx < 5:
-                    session.add(
-                        AlertModel(
-                            rule_id=1,
-                            scope_key=f"1:{r.protocol_id}:{r.wallet_address}",
-                            dedup_key=f"crash:{r.protocol_id}:{r.wallet_address[:10]}",
-                            severity="critical",
-                            status="active",
-                            message=f"Crash Alert ({step.label}): {r.wallet_address[:10]}... on {r.protocol_id} HF={r.health_factor:.3f}",
-                            metric_value=r.health_factor,
-                            threshold=1.05,
-                            data_source="demo",
-                            created_at=now,
-                            updated_at=now,
-                        )
+                if r.health_factor < 1.05 and len(created_alerts) < 3:
+                    a = AlertModel(
+                        rule_id=1,
+                        scope_key=f"1:{r.protocol_id}:{r.wallet_address}",
+                        dedup_key=f"crash:{r.protocol_id}:{r.wallet_address[:10]}",
+                        severity="critical",
+                        status="active",
+                        message=f"Crash Alert ({step.label}): {r.wallet_address[:10]}... on {r.protocol_id} HF={r.health_factor:.3f}",
+                        metric_value=r.health_factor,
+                        threshold=1.05,
+                        data_source="demo",
+                        created_at=now,
+                        updated_at=now,
                     )
+                    session.add(a)
+                    created_alerts.append(a)
+            if not created_alerts:
+                a = AlertModel(
+                    rule_id=1,
+                    scope_key="1:aave_v3:system",
+                    dedup_key=f"crash:system:{int(now.timestamp())}",
+                    severity="critical",
+                    status="active",
+                    message=f"Crash Alert ({step.label}): Ecosystem collateral drop triggered critical liquidation threshold.",
+                    metric_value=0.98,
+                    threshold=1.05,
+                    data_source="demo",
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(a)
+                created_alerts.append(a)
             oracles = (
                 await session.execute(select(OracleFeedModel).where(OracleFeedModel.data_source == "demo"))
             ).scalars().all()
@@ -120,6 +137,52 @@ async def trigger_demo_crash(
                 o.updated_at = now
             await session.flush()
             await recompute_protocol_metrics_local(session)
+
+            # Respect Demo Safety: only send to external channels if send_demo_external is enabled
+            from alerter.channels import dispatch_with_retry
+            from alerter.routing import resolve_target_channels
+            from risk_engine.db import AlertDeliveryModel, NotificationSettingsModel
+
+            notif_cfg = (
+                await session.execute(select(NotificationSettingsModel).where(NotificationSettingsModel.id == 1))
+            ).scalars().first()
+            allow_ext = notif_cfg.send_demo_external if notif_cfg else get_settings().allow_demo_external_alerts
+            if allow_ext and created_alerts:
+                top_alert = created_alerts[0]
+                chans = resolve_target_channels(
+                    severity="critical",
+                    data_source="demo",
+                    routing_config=notif_cfg.routing if (notif_cfg and notif_cfg.routing) else None,
+                    allow_demo_external=True,
+                    in_quiet_hours=False,
+                )
+                for ch in chans:
+                    if ch == "in_app":
+                        continue
+                    ok, attempts, err = await dispatch_with_retry(
+                        ch,
+                        {
+                            "alert_id": top_alert.id,
+                            "severity": "critical",
+                            "status": "active",
+                            "data_source": "demo",
+                            "message": top_alert.message,
+                            "metric_value": top_alert.metric_value,
+                            "threshold": top_alert.threshold,
+                        },
+                        max_attempts=1,
+                    )
+                    session.add(
+                        AlertDeliveryModel(
+                            alert_id=top_alert.id,
+                            channel=ch,
+                            status="sent" if ok else "dlq",
+                            attempts=attempts,
+                            last_error=err,
+                            payload={"message": top_alert.message},
+                            data_source="demo",
+                        )
+                    )
             await session.commit()
     async with request.app.state.session_factory() as session:
         session.add(

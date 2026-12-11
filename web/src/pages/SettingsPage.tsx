@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCcw, Zap } from "lucide-react";
 import { useState } from "react";
 import { HelpCard } from "../components/HelpCard";
+import { NotificationsWizard } from "../components/NotificationsWizard";
 import { useDataMode } from "../hooks/useDataMode";
 import { apiFetch, getApiKey, setApiKey } from "../lib/api";
 
@@ -45,7 +46,8 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
+    <div className="space-y-6">
+      <div className="grid gap-6 lg:grid-cols-2">
       <HelpCard
         title="Demo Mode Crash Simulator"
         helpText="Injects a synthetic market crash or replays a recorded historical stress event so you can see alerts and cascade risk light up immediately."
@@ -175,6 +177,9 @@ export function SettingsPage() {
           )}
         </div>
       </HelpCard>
+      </div>
+
+      <NotificationsWizard />
     </div>
   );
 }

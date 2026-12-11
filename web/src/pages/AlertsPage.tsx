@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BellPlus, Check, Clock, Send } from "lucide-react";
+import { BellPlus, Check, Clock, Download, RefreshCw, Send, Volume2, VolumeX } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { HelpCard } from "../components/HelpCard";
 import { PlainEnglishCard } from "../components/PlainEnglishCard";
 import { StatusBadge } from "../components/StatusBadge";
+import { useAlarm } from "../hooks/useAlarm";
 import { useDataMode } from "../hooks/useDataMode";
 import { apiFetch } from "../lib/api";
 import { narrateAlerts } from "../lib/narrative";
@@ -14,6 +15,17 @@ interface AlertItem {
   status: string;
   message: string;
   metric_value: number;
+  created_at: string;
+}
+
+interface DeliveryItem {
+  id: number;
+  alert_id: number;
+  channel: string;
+  status: string;
+  attempts: number;
+  latency_ms: number;
+  last_error: string | null;
   created_at: string;
 }
 
@@ -32,6 +44,8 @@ interface AlertRuleItem {
 export function AlertsPage() {
   const qc = useQueryClient();
   const { dataMode } = useDataMode();
+  const { soundEnabled, toggleSound } = useAlarm();
+  const [sevFilter, setSevFilter] = useState<string>("all");
   const [name, setName] = useState("Watch Health Factor (<1.20)");
   const [metric, setMetric] = useState("health_factor");
   const [operator, setOperator] = useState("lt");
@@ -62,6 +76,35 @@ export function AlertsPage() {
       apiFetch(`/v1/alerts/${id}/snooze`, { method: "POST", dataMode, body: JSON.stringify({ minutes: 30 }) }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["alerts", dataMode] }),
   });
+
+  const deliveriesQ = useQuery({
+    queryKey: ["alert-deliveries", dataMode],
+    queryFn: () => apiFetch<{ deliveries: DeliveryItem[] }>("/v1/alerts/deliveries?limit=100", { dataMode }),
+    refetchInterval: 5000,
+  });
+
+  const resendMut = useMutation({
+    mutationFn: (id: number) => apiFetch(`/v1/alerts/${id}/resend`, { method: "POST", dataMode }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["alert-deliveries", dataMode] }),
+  });
+
+  const filteredAlerts = (alertsQ.data?.alerts ?? []).filter(
+    (a) => sevFilter === "all" || a.severity === sevFilter,
+  );
+
+  const exportCsv = () => {
+    const header = "id,severity,status,metric_value,message,created_at\n";
+    const rows = filteredAlerts
+      .map((a) => `${a.id},${a.severity},${a.status},${a.metric_value},"${a.message.replace(/"/g, '""')}",${a.created_at}`)
+      .join("\n");
+    const blob = new Blob([header + rows], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${dataMode}-alerts.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const createRule = async (e: FormEvent) => {
     e.preventDefault();
@@ -232,44 +275,103 @@ export function AlertsPage() {
       {/* Alert Center Timeline */}
       <HelpCard
         title="Alert Center Timeline"
-        helpText="Acknowledge or snooze active alerts."
+        helpText="Acknowledge, snooze, or resend active alerts. Delivery status per channel appears below each alert."
         isLoading={alertsQ.isLoading}
         error={alertsQ.error}
         onRetry={() => void alertsQ.refetch()}
-        isEmpty={!alertsQ.isLoading && (alertsQ.data?.alerts.length ?? 0) === 0}
-        emptyMessage="No alerts right now, which is good news."
+        isEmpty={!alertsQ.isLoading && filteredAlerts.length === 0}
+        emptyMessage="No alerts matching this filter."
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void toggleSound()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold dark:border-slate-700"
+            >
+              {soundEnabled ? <Volume2 className="h-3.5 w-3.5 text-emerald-600" /> : <VolumeX className="h-3.5 w-3.5 text-slate-400" />}
+              {soundEnabled ? "Sound On" : "Sound Off"}
+            </button>
+            <select
+              value={sevFilter}
+              onChange={(e) => setSevFilter(e.target.value)}
+              aria-label="Filter alerts by severity"
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+            >
+              <option value="all">All Severities</option>
+              <option value="critical">Critical</option>
+              <option value="warning">Warning</option>
+              <option value="info">Info</option>
+            </select>
+            <button
+              type="button"
+              onClick={exportCsv}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold hover:bg-slate-50 dark:border-slate-700"
+            >
+              <Download className="h-3.5 w-3.5" /> CSV
+            </button>
+          </div>
+        }
       >
         <ul className="space-y-3">
-          {(alertsQ.data?.alerts ?? []).map((a) => (
-            <li key={a.id} className="rounded-lg border border-slate-200 p-3.5 text-sm dark:border-slate-800">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <StatusBadge status={a.severity === "critical" ? "Critical" : a.severity === "warning" ? "Watch" : "Safe"} />
-                  <span className="rounded bg-slate-100 px-2 py-0.5 text-xs capitalize dark:bg-slate-800">{a.status}</span>
+          {filteredAlerts.map((a) => {
+            const dels = (deliveriesQ.data?.deliveries ?? []).filter((d) => d.alert_id === a.id);
+            return (
+              <li key={a.id} className="rounded-lg border border-slate-200 p-3.5 text-sm dark:border-slate-800">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <StatusBadge status={a.severity === "critical" ? "Critical" : a.severity === "warning" ? "Watch" : "Safe"} />
+                    <span className="rounded bg-slate-100 px-2 py-0.5 text-xs capitalize dark:bg-slate-800">{a.status}</span>
+                  </div>
+                  <span className="text-xs text-slate-400">{new Date(a.created_at).toLocaleTimeString()}</span>
                 </div>
-                <span className="text-xs text-slate-400">{new Date(a.created_at).toLocaleTimeString()}</span>
-              </div>
-              <p className="mt-2 text-slate-800 dark:text-slate-200">{a.message}</p>
-              {a.status === "active" && (
-                <div className="mt-2.5 flex gap-2">
+                <p className="mt-2 text-slate-800 dark:text-slate-200">{a.message}</p>
+                {dels.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {dels.map((d) => (
+                      <span
+                        key={d.id}
+                        title={d.last_error ?? `${d.attempts} attempt(s) • ${d.latency_ms}ms`}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          d.status === "sent"
+                            ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                            : "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"
+                        }`}
+                      >
+                        {d.channel}: {d.status} ({d.latency_ms}ms)
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {a.status === "active" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => ackMut.mutate(a.id)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-100 dark:border-slate-700"
+                      >
+                        <Check className="h-3.5 w-3.5" /> Acknowledge
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => snoozeMut.mutate(a.id)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-100 dark:border-slate-700"
+                      >
+                        <Clock className="h-3.5 w-3.5" /> Snooze 30m
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
-                    onClick={() => ackMut.mutate(a.id)}
+                    onClick={() => resendMut.mutate(a.id)}
                     className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-100 dark:border-slate-700"
                   >
-                    <Check className="h-3.5 w-3.5" /> Acknowledge
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => snoozeMut.mutate(a.id)}
-                    className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-100 dark:border-slate-700"
-                  >
-                    <Clock className="h-3.5 w-3.5" /> Snooze 30m
+                    <RefreshCw className="h-3.5 w-3.5" /> Resend
                   </button>
                 </div>
-              )}
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       </HelpCard>
     </div>

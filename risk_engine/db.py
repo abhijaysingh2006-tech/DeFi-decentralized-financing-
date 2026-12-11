@@ -232,14 +232,47 @@ class AlertDeliveryModel(Base):
     channel: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    latency_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    data_source: Mapped[str] = mapped_column(String(16), nullable=False, default="demo")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
+
+
+class NotificationSettingsModel(Base):
+    """Per-deployment notification routing, quiet hours, digest, and demo-external safety settings."""
+
+    __tablename__ = "notification_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    routing: Mapped[dict[str, list[str]]] = mapped_column(JSON, nullable=False, default=dict)
+    quiet_hours_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    quiet_hours_start: Mapped[str] = mapped_column(String(8), nullable=False, default="23:00")
+    quiet_hours_end: Mapped[str] = mapped_column(String(8), nullable=False, default="07:00")
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="Asia/Kolkata")
+    digest_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    send_demo_external: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    escalation_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class PushSubscriptionModel(Base):
+    """Stored Web Push VAPID browser subscription."""
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    endpoint: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    p256dh: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    auth: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 class SimulationJobModel(Base):

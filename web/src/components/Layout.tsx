@@ -19,14 +19,18 @@ import {
   Settings,
   ShieldAlert,
   Sun,
+  Volume2,
+  VolumeX,
   Zap,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
+import { useAlarm } from "../hooks/useAlarm";
 import { useDataMode } from "../hooks/useDataMode";
 import { useRiskStream } from "../hooks/useRiskStream";
 import { useUserMode } from "../hooks/useUserMode";
 import { apiFetch } from "../lib/api";
+import { AlarmOverlay } from "./AlarmOverlay";
 import { CopilotDrawer } from "./CopilotDrawer";
 import { GlossaryDrawer } from "./GlossaryDrawer";
 import { GuidedTour } from "./GuidedTour";
@@ -62,6 +66,7 @@ export function Layout({ children }: LayoutProps) {
     t,
   } = useDataMode();
   const { connected, lastEventAt } = useRiskStream(dataMode);
+  const { soundEnabled, audioBlocked, activeAlerts, toggleSound, testAlarm } = useAlarm();
   const { mode, setMode } = useUserMode();
   const [search, setSearch] = useState("");
   const [glossaryOpen, setGlossaryOpen] = useState(false);
@@ -315,6 +320,39 @@ export function Layout({ children }: LayoutProps) {
 
             <button
               type="button"
+              onClick={() => void toggleSound()}
+              title={
+                audioBlocked
+                  ? "Visual-only fallback (browser blocked audio)"
+                  : soundEnabled
+                    ? "Alarm sound enabled (click to mute)"
+                    : "Enable alarm sound"
+              }
+              aria-label={soundEnabled ? "Alarm sound on" : "Enable alarm sound"}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                soundEnabled && !audioBlocked
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                  : "border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+            >
+              {soundEnabled && !audioBlocked ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{soundEnabled ? "Sound On" : "Enable alarm sound"}</span>
+              {activeAlerts.length > 0 && (
+                <span className="ml-0.5 rounded-full bg-rose-600 px-1.5 text-[10px] font-bold text-white">
+                  {activeAlerts.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => void testAlarm()}
+              className="hidden md:inline-flex items-center rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+            >
+              Test alarm
+            </button>
+
+            <button
+              type="button"
               onClick={() => setCopilotOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
             >
@@ -474,6 +512,7 @@ export function Layout({ children }: LayoutProps) {
         </div>
       )}
 
+      <AlarmOverlay />
       <GlossaryDrawer open={glossaryOpen} onClose={() => setGlossaryOpen(false)} />
       <GuidedTour open={tourOpen} onClose={() => setTourOpen(false)} />
       <CopilotDrawer open={copilotOpen} onOpenChange={setCopilotOpen} />

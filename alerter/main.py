@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,8 +13,15 @@ from sqlalchemy import select
 
 from alerter.channels import dispatch_with_retry
 from alerter.dedup import evaluate_hysteresis, should_dispatch_alert
+from alerter.routing import is_in_quiet_hours, resolve_target_channels
 from risk_engine.config import get_settings
-from risk_engine.db import AlertDeliveryModel, AlertModel, AlertRuleModel, get_async_session_factory
+from risk_engine.db import (
+    AlertDeliveryModel,
+    AlertModel,
+    AlertRuleModel,
+    NotificationSettingsModel,
+    get_async_session_factory,
+)
 from risk_engine.logging_config import setup_logging
 from risk_engine.metrics import ALERTS_EMITTED_TOTAL
 
@@ -35,6 +43,7 @@ async def process_alert_signal(
     metric = str(signal.get("metric", ""))
     scope_key = str(signal.get("scope_key", "*"))
     value = float(signal.get("value", 0.0))
+    data_source = str(signal.get("data_source", "demo"))
     signal_msg = str(signal.get("message", f"{metric} = {value}"))
 
     cooldown_map = {
@@ -44,9 +53,21 @@ async def process_alert_signal(
     }
 
     async with session_factory() as session:
+        notif_cfg = (await session.execute(select(NotificationSettingsModel).where(NotificationSettingsModel.id == 1))).scalars().first()
+        quiet_now = bool(
+            notif_cfg.quiet_hours_enabled
+            and is_in_quiet_hours(now, notif_cfg.timezone, notif_cfg.quiet_hours_start, notif_cfg.quiet_hours_end)
+        ) if notif_cfg else is_in_quiet_hours(now, settings.alert_timezone, settings.alert_quiet_hours_start, settings.alert_quiet_hours_end)
+        allow_demo_ext = notif_cfg.send_demo_external if notif_cfg else settings.allow_demo_external_alerts
+        routing_cfg = notif_cfg.routing if (notif_cfg and notif_cfg.routing) else None
+
         rules = (
             await session.execute(
-                select(AlertRuleModel).where(AlertRuleModel.enabled.is_(True), AlertRuleModel.metric == metric)
+                select(AlertRuleModel).where(
+                    AlertRuleModel.enabled.is_(True),
+                    AlertRuleModel.metric == metric,
+                    AlertRuleModel.data_source == data_source,
+                )
             )
         ).scalars().all()
 
@@ -57,7 +78,11 @@ async def process_alert_signal(
             dedup_key = f"{rule.id}:{scope_key}"
             existing = (
                 await session.execute(
-                    select(AlertModel).where(AlertModel.dedup_key == dedup_key, AlertModel.status == "active")
+                    select(AlertModel).where(
+                        AlertModel.dedup_key == dedup_key,
+                        AlertModel.status == "active",
+                        AlertModel.data_source == data_source,
+                    )
                 )
             ).scalars().first()
 
@@ -69,6 +94,15 @@ async def process_alert_signal(
                 currently_active=existing is not None,
             )
 
+            target_channels = resolve_target_channels(
+                severity=rule.severity,
+                data_source=data_source,
+                rule_channels=rule.channels,
+                routing_config=routing_cfg,
+                allow_demo_external=allow_demo_ext,
+                in_quiet_hours=quiet_now,
+            )
+
             if action == "clear" and existing is not None:
                 existing.status = "resolved"
                 existing.resolved_at = now
@@ -77,9 +111,9 @@ async def process_alert_signal(
                 ALERTS_EMITTED_TOTAL.labels(severity=rule.severity, status="resolved").inc()
                 await redis_client.xadd(
                     STREAM_UPDATES,
-                    {"data": json.dumps({"type": "alert_resolved", "alert_id": existing.id, "dedup_key": dedup_key})},
+                    {"data": json.dumps({"type": "alert_resolved", "alert_id": existing.id, "dedup_key": dedup_key, "data_source": data_source})},
                 )
-                for ch in (rule.channels or ["in_app"]):
+                for ch in target_channels:
                     await dispatch_with_retry(
                         ch,
                         {
@@ -87,6 +121,7 @@ async def process_alert_signal(
                             "dedup_key": dedup_key,
                             "severity": rule.severity,
                             "status": "resolved",
+                            "data_source": data_source,
                             "message": f"[RESOLVED] {rule.name}: {metric}={value:.3f}",
                         },
                     )
@@ -95,7 +130,7 @@ async def process_alert_signal(
             if action != "trigger":
                 continue
 
-            cooldown_key = f"alert:cooldown:{dedup_key}"
+            cooldown_key = f"alert:cooldown:{data_source}:{dedup_key}"
             prev_sev = await redis_client.get(cooldown_key)
             in_cooldown = prev_sev is not None
 
@@ -111,6 +146,7 @@ async def process_alert_signal(
                 message=signal_msg,
                 metric_value=value,
                 threshold=rule.threshold,
+                data_source=data_source,
                 created_at=now,
                 updated_at=now,
             )
@@ -128,29 +164,34 @@ async def process_alert_signal(
                 "dedup_key": dedup_key,
                 "severity": rule.severity,
                 "status": "active",
+                "data_source": data_source,
                 "metric": metric,
-                "value": value,
+                "metric_value": value,
                 "threshold": rule.threshold,
                 "message": signal_msg,
                 "timestamp": now.isoformat(),
             }
-            for ch in (rule.channels or ["in_app"]):
+            for ch in target_channels:
+                t0 = time.perf_counter()
                 ok, attempts, err = await dispatch_with_retry(ch, payload)
+                lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 session.add(
                     AlertDeliveryModel(
                         alert_id=alert.id,
                         channel=ch,
                         status="sent" if ok else "dlq",
                         attempts=attempts,
+                        latency_ms=lat_ms,
                         last_error=err,
                         payload=payload,
+                        data_source=data_source,
                     )
                 )
 
             await session.commit()
             await redis_client.xadd(
                 STREAM_UPDATES,
-                {"data": json.dumps({"type": "alert", "alert": payload})},
+                {"data": json.dumps({"type": "alert", "data_source": data_source, "alert": payload})},
             )
 
 

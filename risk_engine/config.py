@@ -121,13 +121,48 @@ class Settings(BaseSettings):
     def effective_llm_temperature(self) -> float:
         return self.llm_temperature if self.llm_temperature is not None else self.agent_temperature
 
-    # Alerting channels
+    # Alerting channels (with env var aliases for convenience)
     alert_webhook_url: str = ""
     alert_webhook_secret: str = "dev-webhook-hmac-secret"
     alert_discord_webhook_url: str = ""
+    discord_webhook_url: str = ""
     alert_telegram_bot_token: str = ""
+    telegram_bot_token: str = ""
     alert_telegram_chat_id: str = ""
+    telegram_chat_id: str = ""
     alert_pagerduty_routing_key: str = ""
+    ntfy_topic: str = ""
+    ntfy_server: str = "https://ntfy.sh"
+    ntfy_token: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    alert_email_to: str = ""
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:alerts@defirisk.local"
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from: str = ""
+    alert_phone_to: str = ""
+    alert_timezone: str = "Asia/Kolkata"
+    alert_quiet_hours_start: str = "23:00"
+    alert_quiet_hours_end: str = "07:00"
+    allow_demo_external_alerts: bool = False
+    alert_channel_rate_per_min: int = 20
+
+    @property
+    def effective_telegram_token(self) -> str:
+        return self.alert_telegram_bot_token or self.telegram_bot_token
+
+    @property
+    def effective_telegram_chat_id(self) -> str:
+        return self.alert_telegram_chat_id or self.telegram_chat_id
+
+    @property
+    def effective_discord_url(self) -> str:
+        return self.alert_discord_webhook_url or self.discord_webhook_url
 
     # Alert cooldowns (seconds)
     alert_cooldown_info: int = 300

@@ -11,3 +11,5 @@
 8. **Per-Request Mode View (`X-Data-Mode` / `?mode=`)**: `DATA_MODE` in `.env` sets the server default, while every API, SSE (`/v1/stream?mode=`), and Risk Copilot request resolves `live` or `demo` per request via `X-Data-Mode` header or `?mode=` query parameter. Both datasets coexist in isolated `data_source` rows so presenters can switch Live <-> Demo in <2s without restarting services or mixing data.
 
 9. **LLM Integration & Safe SQL (`agent/sql_query.py`)**: `AGENT_ENGINE` defaults to `llm` when `LLM_API_KEY` is configured and falls back via a 60s circuit breaker to `rules` (`OfflineProvider`). `query_data` only allows single-statement `SELECT` queries on 4 allowlisted tables, injects `data_source = :data_source`, and caps `LIMIT <= 500` with a 3s timeout.
+
+10. **In-App Alarm & Outbound Alerting (`alerter/adapters.py`, `web/src/hooks/useAlarm.tsx`)**: All channel secrets live exclusively in `.env` and are redacted in logs. Demo alerts stay in-app unless `send_demo_external` is explicitly enabled, and outbound webhook/ntfy URLs enforce `https://` with private-IP SSRF blocking.

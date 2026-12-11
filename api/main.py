@@ -27,12 +27,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = get_async_engine()
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-            for tbl in ("alert_rules", "simulation_jobs"):
+            for tbl in ("alert_rules", "simulation_jobs", "alert_deliveries"):
                 cols = (await conn.execute(text(f"PRAGMA table_info({tbl})"))).fetchall()
                 col_names = {c[1] for c in cols}
                 if "data_source" not in col_names:
                     await conn.execute(
                         text(f"ALTER TABLE {tbl} ADD COLUMN data_source VARCHAR(16) NOT NULL DEFAULT 'demo'")
+                    )
+                if tbl == "alert_deliveries" and "latency_ms" not in col_names:
+                    await conn.execute(
+                        text("ALTER TABLE alert_deliveries ADD COLUMN latency_ms FLOAT NOT NULL DEFAULT 0.0")
                     )
         from demo.local_seed import seed_local_demo
 

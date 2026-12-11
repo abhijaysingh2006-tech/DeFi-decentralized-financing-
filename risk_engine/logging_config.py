@@ -14,11 +14,14 @@ _RPC_KEY_RE = re.compile(
 _LLM_KEY_RE = re.compile(
     r"\b(?:AQ\.[A-Za-z0-9_\-]{12,}|AIza[A-Za-z0-9_\-]{12,}|sk-(?:ant-|proj-|or-)?[A-Za-z0-9_\-]{12,}|gsk_[A-Za-z0-9_\-]{12,})\b"
 )
+_TG_TOKEN_RE = re.compile(r"(bot)?\d{8,12}:AA[A-Za-z0-9_\-]{20,}")
+_DISCORD_WEBHOOK_RE = re.compile(r"(https?://(?:discord\.com|discordapp\.com)/api/webhooks/\d+/)([A-Za-z0-9_\-]+)", re.IGNORECASE)
+_SMTP_URI_RE = re.compile(r"(smtps?://[^:\s]+:)([^@\s]+)(@)", re.IGNORECASE)
 _BEARER_RE = re.compile(r"(Bearer\s+)([A-Za-z0-9_\-\.]{12,})", re.IGNORECASE)
 
 
 def redact_secrets(text: str) -> str:
-    """Mask API keys in RPC URLs, query strings, Bearer headers, and LLM keys."""
+    """Mask API keys in RPC URLs, query strings, Telegram/Discord/SMTP credentials, Bearer headers, and LLM keys."""
 
     def _repl(m: re.Match[str]) -> str:
         if m.group(1):
@@ -29,6 +32,9 @@ def redact_secrets(text: str) -> str:
 
     out = _RPC_KEY_RE.sub(_repl, text)
     out = _LLM_KEY_RE.sub("***", out)
+    out = _TG_TOKEN_RE.sub(lambda m: f"{m.group(1) or ''}***", out)
+    out = _DISCORD_WEBHOOK_RE.sub(r"\1***", out)
+    out = _SMTP_URI_RE.sub(r"\1***\3", out)
     out = _BEARER_RE.sub(r"\1***", out)
     return out
 
