@@ -77,16 +77,19 @@ def build_alert_keyboard(
     snz15_tok = sign_callback_token("s15", alert_id, secret, ttl_seconds=86400, extra=data_source)
     snz60_tok = sign_callback_token("s60", alert_id, secret, ttl_seconds=86400, extra=data_source)
     url = dashboard_url or f"{settings.dashboard_base_url.rstrip('/')}/alerts?mode={data_source}"
+    second_row: list[dict[str, str]] = [
+        {"text": "⏰ Snooze 1h", "callback_data": snz60_tok},
+    ]
+    # Telegram Bot API rejects localhost/127.0.0.1 URLs in inline_keyboard url buttons
+    if url.startswith("https://") and "localhost" not in url and "127.0.0.1" not in url:
+        second_row.append({"text": "📊 Open dashboard", "url": url})
     return {
         "inline_keyboard": [
             [
                 {"text": "✅ Acknowledge", "callback_data": ack_tok},
                 {"text": "🔕 Snooze 15m", "callback_data": snz15_tok},
             ],
-            [
-                {"text": "⏰ Snooze 1h", "callback_data": snz60_tok},
-                {"text": "📊 Open dashboard", "url": url},
-            ],
+            second_row,
         ]
     }
 
