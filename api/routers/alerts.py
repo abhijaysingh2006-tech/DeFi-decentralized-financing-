@@ -477,7 +477,18 @@ async def resend_alert_notifications(
             )
             results.append({"channel": ch, "ok": ok, "attempts": attempts, "error": err})
         await session.commit()
-    return {"alert_id": alert_id, "results": results, "data_source": mode, "as_of": now.isoformat()}
+    skipped_reason = (
+        "Demo external channels are OFF. Enable 'Send demo alerts to my channels' to dispatch to Telegram/ntfy."
+        if (mode == "demo" and not allow_demo_ext)
+        else None
+    )
+    return {
+        "alert_id": alert_id,
+        "results": results,
+        "skipped_reason": skipped_reason,
+        "data_source": mode,
+        "as_of": now.isoformat(),
+    }
 
 
 @router.post("/notifications/push/subscribe")

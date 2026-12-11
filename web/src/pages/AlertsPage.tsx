@@ -64,6 +64,11 @@ export function AlertsPage() {
   const [severity, setSeverity] = useState("warning");
   const [channel, setChannel] = useState("in_app");
   const [testResult, setTestResult] = useState<string | null>(null);
+  const [resendNotice, setResendNotice] = useState<{
+    alertId: number;
+    text: string;
+    needsDemoEnable: boolean;
+  } | null>(null);
 
   const alertsQ = useQuery({
     queryKey: ["alerts", dataMode],
@@ -100,9 +105,52 @@ export function AlertsPage() {
   });
 
   const resendMut = useMutation({
-    mutationFn: (id: number) => apiFetch(`/v1/alerts/${id}/resend`, { method: "POST", dataMode }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["alert-deliveries", dataMode] }),
+    mutationFn: (id: number) =>
+      apiFetch<{
+        alert_id: number;
+        results: Array<{ channel: string; ok: boolean; error?: string | null }>;
+        skipped_reason?: string | null;
+      }>(`/v1/alerts/${id}/resend`, { method: "POST", dataMode }),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ["alert-deliveries", dataMode] });
+      const summary = res.results
+        .map((r) => `${r.channel}: ${r.ok ? "sent" : `failed (${r.error ?? "error"})`}`)
+        .join(" • ");
+      setResendNotice({
+        alertId: res.alert_id,
+        text: res.skipped_reason ? `${summary}. ${res.skipped_reason}` : `Alert #${res.alert_id} resent -> ${summary}`,
+        needsDemoEnable: Boolean(res.skipped_reason),
+      });
+    },
   });
+
+  const enableDemoExternalAndResend = async (alertId: number) => {
+    const cur = await apiFetch<{
+      routing: Record<string, string[]>;
+      quiet_hours_enabled: boolean;
+      quiet_hours_start: string;
+      quiet_hours_end: string;
+      timezone: string;
+      digest_enabled: boolean;
+      escalation_minutes: number;
+    }>("/v1/notifications/settings", { dataMode });
+    await apiFetch("/v1/notifications/settings", {
+      method: "PUT",
+      dataMode,
+      body: JSON.stringify({
+        routing: cur.routing,
+        quiet_hours_enabled: cur.quiet_hours_enabled,
+        quiet_hours_start: cur.quiet_hours_start,
+        quiet_hours_end: cur.quiet_hours_end,
+        timezone: cur.timezone,
+        digest_enabled: cur.digest_enabled,
+        send_demo_external: true,
+        escalation_minutes: cur.escalation_minutes,
+      }),
+    });
+    void qc.invalidateQueries({ queryKey: ["notif-settings", dataMode] });
+    resendMut.mutate(alertId);
+  };
 
   const filteredAlerts = (alertsQ.data?.alerts ?? []).filter(
     (a) => sevFilter === "all" || a.severity === sevFilter,
@@ -328,6 +376,26 @@ export function AlertsPage() {
           </div>
         }
       >
+        {resendNotice && (
+          <div
+            className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs ${
+              resendNotice.needsDemoEnable
+                ? "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
+                : "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200"
+            }`}
+          >
+            <span>{resendNotice.text}</span>
+            {resendNotice.needsDemoEnable && (
+              <button
+                type="button"
+                onClick={() => void enableDemoExternalAndResend(resendNotice.alertId)}
+                className="rounded bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-700"
+              >
+                Enable Demo → Telegram &amp; Resend
+              </button>
+            )}
+          </div>
+        )}
         <ul className="space-y-3">
           {filteredAlerts.map((a) => {
             const dels = (deliveriesQ.data?.deliveries ?? []).filter((d) => d.alert_id === a.id);
